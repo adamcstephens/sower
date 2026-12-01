@@ -25,6 +25,7 @@ defmodule SowerClient.Seed do
         description: "Type of the seed",
         enum: @seed_types
       },
+      updated_at: %Schema{type: :string, format: :date_time, nullable: true, readOnly: true},
       artifact: %Schema{
         type: :string,
         description: "Artifact of the seed"

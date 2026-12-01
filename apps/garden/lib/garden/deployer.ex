@@ -424,8 +424,6 @@ defmodule Garden.Deployer do
     )
   end
 
-  # Nil actions retain subscription policy. Direct actions are locally clamped
-  # unless the server authorized an override of deployment policy.
   defp resolve_action(
          %SeedDeployment{action: nil} = _seed_deploy,
          %Subscription{} = subscription,
@@ -452,6 +450,23 @@ defmodule Garden.Deployer do
     else
       {:error, :unsupported_action}
     end
+  end
+
+  defp resolve_action(
+         %SeedDeployment{profile_name: name} = seed_deploy,
+         %Subscription{} = subscription,
+         _config_fun
+       )
+       when not is_nil(name) do
+    permitted =
+      Policy.highest_permitted_action(
+        subscription.policy,
+        DateTime.utc_now(),
+        seed_deploy.seed.seed_type,
+        subscription.timezone
+      )
+
+    Policy.clamp_action(seed_deploy.action, permitted) || :stage
   end
 
   defp resolve_action(%SeedDeployment{} = seed_deploy, %Subscription{}, config_fun) do

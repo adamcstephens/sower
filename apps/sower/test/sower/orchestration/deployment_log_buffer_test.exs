@@ -15,7 +15,8 @@ defmodule Sower.Orchestration.DeploymentLogBufferTest do
       sid: SowerClient.Sid.generate("dpl"),
       org_id: org_id,
       garden_id: garden.id,
-      seeds: seeds
+      seeds: seeds,
+      seed_deployments: Enum.map(seeds, &%Sower.Orchestration.SeedDeployment{seed_id: &1.id})
     }
 
     request = %SeedDeploymentLog{
@@ -27,6 +28,30 @@ defmodule Sower.Orchestration.DeploymentLogBufferTest do
 
     Phoenix.PubSub.subscribe(Sower.PubSub, "deployment:#{deployment.sid}")
     %{deployment: deployment, garden: garden, request: request}
+  end
+
+  test "rolling-upgrade logs use persisted destination identity in both directions", ctx do
+    for {stored_sid, wire_sid} <- [{"sub-current", nil}, {nil, "sub-reconstructed"}] do
+      deployment = %{
+        ctx.deployment
+        | sid: SowerClient.Sid.generate("dpl"),
+          seed_deployments: [
+            %Sower.Orchestration.SeedDeployment{seed_id: 2, subscription_sid: stored_sid}
+          ]
+      }
+
+      {pool, _supervisor} = start_pool()
+      {:ok, owner} = Pool.ensure(deployment, pool)
+      request = %{ctx.request | deployment_sid: deployment.sid, subscription_sid: wire_sid}
+
+      assert {:ok, %{}} = Buffer.append(owner, request, ctx.garden)
+      assert [%{subscription_sid: ^stored_sid}] = Buffer.list(owner)
+
+      assert {:ok, %{}} =
+               Buffer.append(owner, %{request | subscription_sid: stored_sid}, ctx.garden)
+
+      assert length(Buffer.list(owner)) == 1
+    end
   end
 
   test "orders by seed and sequence, preserves gaps, and never replaces or republishes duplicates",

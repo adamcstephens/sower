@@ -2,10 +2,6 @@ defmodule Sower.Repo.Migrations.PreserveDeploymentDestinations do
   use Ecto.Migration
 
   def change do
-    alter table(:gardens) do
-      add :capabilities, {:array, :string}, null: false, default: []
-    end
-
     alter table(:subscriptions) do
       add :retention, :map
     end

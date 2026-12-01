@@ -122,15 +122,15 @@ defmodule Sower.Orchestration.GardenSeedGeneration do
       ) do
     result =
       Repo.transaction(fn ->
-        if report.complete != false do
-          profile_ids =
-            for profile <- report.profiles do
-              nix_profile = NixProfile.find_or_create!(profile.profile_path)
-              rows = resolve_profile_generation_rows(garden, profile)
-              sync_profile_generation_rows(garden, nix_profile, rows)
-              nix_profile.id
-            end
+        profile_ids =
+          for profile <- report.profiles do
+            nix_profile = NixProfile.find_or_create!(profile.profile_path)
+            rows = resolve_profile_generation_rows(garden, profile)
+            sync_profile_generation_rows(garden, nix_profile, rows)
+            nix_profile.id
+          end
 
+        if report.complete != false do
           from(g in __MODULE__,
             where: g.garden_id == ^garden.id and g.profile_id not in ^profile_ids
           )

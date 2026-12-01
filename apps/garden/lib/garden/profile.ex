@@ -26,18 +26,17 @@ defmodule Garden.Profile do
       %SowerClient.Orchestration.GardenSeedsReport{profiles: [...]}
   """
   def collect_profiles(targets) when is_list(targets) do
-    {profiles, failed} =
-      Enum.reduce(targets, {[], []}, fn target, {profiles, failed} ->
+    {profiles, complete} =
+      Enum.reduce(targets, {[], true}, fn target, {profiles, complete} ->
         case collect_target(target) do
-          {:ok, profile} -> {[profile | profiles], failed}
-          {:error, _reason} -> {profiles, [target.path | failed]}
+          {:ok, profile} -> {[profile | profiles], complete}
+          {:error, _reason} -> {profiles, false}
         end
       end)
 
     GardenSeedsReport.cast!(%{
       profiles: Enum.reverse(profiles),
-      complete: failed == [],
-      failed_profile_paths: Enum.reverse(failed)
+      complete: complete
     })
   end
 
@@ -115,11 +114,7 @@ defmodule Garden.Profile do
             error: inspect(reason)
           )
 
-          %{
-            report
-            | complete: false,
-              failed_profile_paths: [path(sub) | report.failed_profile_paths]
-          }
+          %{report | complete: false}
       end
     end)
   end
@@ -161,9 +156,7 @@ defmodule Garden.Profile do
         {:ok,
          GardenSeedProfile.cast!(%{
            profile_path: profile,
-           name: subscription.name,
            seed_type: subscription.seed_type,
-           subscription_sid: subscription.sid,
            generations: []
          })}
 
@@ -173,9 +166,7 @@ defmodule Garden.Profile do
           {:ok,
            GardenSeedProfile.cast!(%{
              profile_path: profile,
-             name: subscription.name,
              seed_type: subscription.seed_type,
-             subscription_sid: subscription.sid,
              generations:
                Enum.map(generations, fn generation ->
                  generation
@@ -225,19 +216,22 @@ defmodule Garden.Profile do
 
     with {:ok, generations} <- Nix.Profile.generations(profile),
          {:ok, current} <- current_link(profile) do
-      Enum.with_index(generations)
-      |> Enum.each(fn {generation, index} ->
-        retention = subscription.retention
-        keep_count = retention.keep_generations != nil and index < retention.keep_generations
+      candidates =
+        generations
+        |> Enum.with_index()
+        |> Enum.reject(fn {generation, index} ->
+          retention = subscription.retention
+          keep_count = retention.keep_generations != nil and index < retention.keep_generations
 
-        keep_age =
-          retention.keep_days != nil and
-            DateTime.diff(now, generation.created) <= retention.keep_days * 86_400
+          keep_age =
+            retention.keep_days != nil and
+              DateTime.diff(now, generation.created) <= retention.keep_days * 86_400
 
-        unless generation.link == current or keep_count or keep_age, do: File.rm!(generation.link)
-      end)
+          generation.link == current or keep_count or keep_age
+        end)
+        |> Enum.map(fn {generation, _index} -> generation end)
 
-      :ok
+      Nix.Profile.delete_generations(profile, candidates)
     else
       {:error, reason} -> {:error, reason}
     end

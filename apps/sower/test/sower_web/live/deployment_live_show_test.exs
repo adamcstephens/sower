@@ -273,7 +273,13 @@ defmodule SowerWeb.DeploymentLive.ShowTest do
     assert render(view) =~ "old unrelated output"
 
     assert :ok = DeploymentLog.Pool.delete(deployment)
-    assert {:ok, _} = DeploymentLog.Pool.ensure(Sower.Repo.preload(deployment, :seeds), pool)
+
+    assert {:ok, _} =
+             DeploymentLog.Pool.ensure(
+               Sower.Repo.preload(deployment, [:seeds, :seed_deployments]),
+               pool
+             )
+
     assert {:ok, _} = ingest(deployment, garden, seed, 2, "new owner output\n")
 
     html = render(view)
@@ -649,7 +655,12 @@ defmodule SowerWeb.DeploymentLive.ShowTest do
          max_bytes: max_bytes}
       )
 
-    assert {:ok, _} = DeploymentLog.Pool.ensure(Sower.Repo.preload(deployment, :seeds), pool)
+    assert {:ok, _} =
+             DeploymentLog.Pool.ensure(
+               Sower.Repo.preload(deployment, [:seeds, :seed_deployments]),
+               pool
+             )
+
     pool
   end
 

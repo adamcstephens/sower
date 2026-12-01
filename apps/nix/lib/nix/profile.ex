@@ -1,5 +1,5 @@
 defmodule Nix.Profile do
-  @moduledoc "Reads native Nix profile generations and sets a profile to a store artifact."
+  @moduledoc "Reads native Nix generations and mutates profiles through Nix's profile locking."
   @doc "Path to the currently running version of the profile"
   @callback current_path() :: String.t()
 
@@ -79,21 +79,8 @@ defmodule Nix.Profile do
       end
 
       def profiles(profile \\ profile_path()) do
-        parent = Path.dirname(profile)
-        profile_name = Path.basename(profile)
-        link_pattern = ~r/^#{Regex.escape(profile_name)}-\d+-link$/
-
-        File.ls!(parent)
-        |> Enum.filter(&Regex.match?(link_pattern, &1))
-        |> Enum.map(&Path.expand(&1, parent))
-        |> Enum.sort_by(
-          fn path ->
-            [_, number] = Regex.run(~r/-(\d+)-link$/, path)
-            String.to_integer(number)
-          end,
-          :desc
-        )
-        |> Enum.map(&profile!/1)
+        {:ok, generations} = Nix.Profile.generations(profile)
+        generations
       end
 
       defoverridable(current_path: 0, tags: 0)
@@ -109,6 +96,23 @@ defmodule Nix.Profile do
     lines = String.split(output, "\n", trim: true)
     Enum.each(lines, on_output)
     if status == 0, do: {:ok, lines}, else: {:error, status, lines}
+  end
+
+  def delete_generations(_profile, []), do: :ok
+
+  def delete_generations(profile, generations) do
+    numbers =
+      Enum.map(generations, fn generation ->
+        [_, number] = Regex.run(~r/-(\d+)-link$/, generation.link)
+        number
+      end)
+
+    case System.cmd("nix-env", ["--profile", profile, "--delete-generations" | numbers],
+           stderr_to_stdout: true
+         ) do
+      {_, 0} -> :ok
+      {output, status} -> {:error, {:delete_generations, status, output}}
+    end
   end
 
   def generations(profile) do

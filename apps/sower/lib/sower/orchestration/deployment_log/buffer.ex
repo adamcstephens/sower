@@ -12,7 +12,7 @@ defmodule Sower.Orchestration.DeploymentLog.Buffer do
     @moduledoc "Private state of one deployment's bounded log buffer."
     field :deployment, Deployment.t(), enforce: true
     field :seeds_by_sid, map(), enforce: true
-    field :destinations, MapSet.t(), default: MapSet.new()
+    field :destinations, map(), default: %{}
     field :table, :ets.tid(), enforce: true
     field :max_bytes, pos_integer(), default: 1_048_576
     field :max_chunks, pos_integer(), default: 1024
@@ -45,17 +45,13 @@ defmodule Sower.Orchestration.DeploymentLog.Buffer do
       seeds_by_sid = Map.new(deployment.seeds, fn %Seed{} = seed -> {seed.sid, seed} end)
 
       destinations =
-        case deployment.seed_deployments do
-          %Ecto.Association.NotLoaded{} ->
-            MapSet.new(Enum.map(deployment.seeds, &{&1.sid, nil}))
+        Enum.reduce(deployment.seed_deployments, %{}, fn row, acc ->
+          seed = Enum.find(deployment.seeds, &(&1.id == row.seed_id))
 
-          rows ->
-            Enum.reduce(rows, MapSet.new(), fn row, acc ->
-              seed = Enum.find(deployment.seeds, &(&1.id == row.seed_id))
-              acc = MapSet.put(acc, {seed.sid, row.subscription_sid})
-              if is_nil(row.profile_name), do: MapSet.put(acc, {seed.sid, nil}), else: acc
-            end)
-        end
+          Map.update(acc, seed.sid, [{row.subscription_sid, row.profile_name}], fn entries ->
+            [{row.subscription_sid, row.profile_name} | entries]
+          end)
+        end)
 
       {:ok,
        %State{
@@ -83,8 +79,17 @@ defmodule Sower.Orchestration.DeploymentLog.Buffer do
         %State{} = state
       ) do
     case authorize(request, garden, state) do
-      :ok -> insert(request, state)
-      {:error, _} = error -> {:reply, error, state}
+      :ok ->
+        case destination(request, state) do
+          {:ok, subscription_sid} ->
+            insert(%{request | subscription_sid: subscription_sid}, state)
+
+          :error ->
+            {:reply, {:error, :seed_not_in_deployment}, state}
+        end
+
+      {:error, _} = error ->
+        {:reply, error, state}
     end
   end
 
@@ -105,12 +110,26 @@ defmodule Sower.Orchestration.DeploymentLog.Buffer do
       not Map.has_key?(state.seeds_by_sid, request.seed_sid) ->
         {:error, :seed_not_in_deployment}
 
-      not MapSet.member?(state.destinations, {request.seed_sid, request.subscription_sid}) and
-          not MapSet.member?(state.destinations, {request.seed_sid, nil}) ->
-        {:error, :seed_not_in_deployment}
-
       true ->
         :ok
+    end
+  end
+
+  defp destination(%SeedDeploymentLog{} = request, %State{} = state) do
+    rows = Map.get(state.destinations, request.seed_sid, [])
+
+    case Enum.filter(rows, fn {sid, _} -> sid == request.subscription_sid end) do
+      [{sid, _}] ->
+        {:ok, sid}
+
+      [] ->
+        case rows do
+          [{sid, nil}] when is_nil(sid) or is_nil(request.subscription_sid) -> {:ok, sid}
+          _ -> :error
+        end
+
+      _ ->
+        :error
     end
   end
 

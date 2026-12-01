@@ -144,6 +144,57 @@ defmodule Garden.DeployerTest do
                )
     end
 
+    test "managed explicit actions use subscription authority rather than garden policy" do
+      seed = %Seed{
+        sid: "package",
+        name: "package",
+        seed_type: "package",
+        artifact: "/nix/store/package"
+      }
+
+      for {permitted, requested, activates?} <- [
+            {"stage", "activate", false},
+            {"activate", "stage", false},
+            {"activate", "activate", true}
+          ] do
+        deployment = %Deployment{
+          sid: "managed-policy",
+          seed_deployments: [
+            %SeedDeployment{
+              seed: seed,
+              subscription_sid: "app",
+              profile_name: "app",
+              action: requested
+            }
+          ]
+        }
+
+        capture_log(fn ->
+          Deployer.upgrade(deployment,
+            async_stream_fun: fn items, fun -> Enum.map(items, &{:ok, fun.(&1)}) end,
+            realize_seed_fun: fn destination -> {:ok, destination, []} end,
+            find_subscription_fun: fn _ ->
+              %Subscription{
+                sid: "app",
+                name: "app",
+                seed_type: "package",
+                policy: [%{actions: [permitted]}]
+              }
+            end,
+            garden_config_fun: fn -> flunk("managed actions must not consult garden policy") end,
+            activate_seed_fun: fn _, {:profile, _}, _ ->
+              send(self(), :activated)
+              {:error, :activation_failed}
+            end,
+            report_seed_status_fun: fn _, _, _ -> :ok end,
+            report_seed_result_fun: fn _, _, _, _ -> :ok end
+          )
+        end)
+
+        if activates?, do: assert_received(:activated), else: refute_received(:activated)
+      end
+    end
+
     test "reports failure with fatal log line when activator is unavailable" do
       deployment = %Deployment{
         sid: "dep_1",

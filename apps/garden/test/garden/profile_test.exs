@@ -42,6 +42,9 @@ defmodule Garden.ProfileTest do
       assert {:ok, observed} = Profile.observe(sub, root)
       assert Enum.map(observed.generations, & &1.generation_number) == [10, 2]
       assert Enum.map(observed.generations, & &1.is_current) == [false, true]
+
+      assert Nix.NixOS.profiles(profile) ==
+               elem(Nix.Profile.generations(profile), 1)
     end
 
     @tag :tmp_dir
@@ -75,6 +78,30 @@ defmodule Garden.ProfileTest do
       assert File.exists?("#{profile}-2-link")
       assert File.exists?("#{profile}-3-link")
       assert File.exists?(stage)
+    end
+
+    @tag :tmp_dir
+    test "native deletion rejects the selected generation before deleting any candidates", %{
+      tmp_dir: root
+    } do
+      sub = %SowerClient.Orchestration.Subscription{name: "app", seed_type: "package"}
+      profile = Profile.path(sub, root)
+      File.mkdir_p!(Path.dirname(profile))
+      artifact = Path.join(root, "artifact")
+      File.mkdir!(artifact)
+      for number <- [1, 2], do: File.ln_s!(artifact, "#{profile}-#{number}-link")
+      File.ln_s!("profile-1-link", profile)
+      assert {:ok, candidates} = Nix.Profile.generations(profile)
+
+      File.rm!(profile)
+      File.ln_s!("profile-2-link", profile)
+
+      assert {:error, {:delete_generations, _, output}} =
+               Nix.Profile.delete_generations(profile, candidates)
+
+      assert output =~ "cannot delete current"
+      assert File.exists?("#{profile}-1-link")
+      assert File.exists?("#{profile}-2-link")
     end
 
     @tag :tmp_dir

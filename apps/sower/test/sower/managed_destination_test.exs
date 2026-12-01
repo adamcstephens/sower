@@ -72,10 +72,34 @@ defmodule Sower.ManagedDestinationTest do
 
     report = %SowerClient.Orchestration.GardenSeedsReport{
       complete: false,
-      failed_profile_paths: [profile.profile_path],
+      profiles: []
+    }
+
+    assert {:ok, :ok} = Sower.Orchestration.update_garden_seed_generations(report, garden)
+    assert [retained] = Sower.Orchestration.list_garden_seed_generation(garden)
+    assert retained.id == generation.id
+  end
+
+  test "incomplete inventory updates healthy profiles while retaining missing profiles" do
+    garden = garden_fixture()
+    seed = seed_fixture()
+    missing = nix_profile_fixture(%{profile_path: "/managed/package/missing/profile"})
+    healthy = nix_profile_fixture(%{profile_path: "/managed/package/healthy/profile"})
+
+    for profile <- [missing, healthy] do
+      assert {:ok, _} =
+               Sower.Orchestration.upsert_garden_generation(garden.id, profile.id, seed.id, %{
+                 generation_number: 1,
+                 is_current: true,
+                 created_at_generation: DateTime.utc_now()
+               })
+    end
+
+    report = %SowerClient.Orchestration.GardenSeedsReport{
+      complete: false,
       profiles: [
         %SowerClient.Orchestration.GardenSeedProfile{
-          profile_path: profile.profile_path,
+          profile_path: healthy.profile_path,
           generations: []
         }
       ]
@@ -83,7 +107,7 @@ defmodule Sower.ManagedDestinationTest do
 
     assert {:ok, :ok} = Sower.Orchestration.update_garden_seed_generations(report, garden)
     assert [retained] = Sower.Orchestration.list_garden_seed_generation(garden)
-    assert retained.id == generation.id
+    assert retained.profile_id == missing.id
   end
 
   test "inventory identifies generations by profile-local generation number" do
@@ -197,7 +221,18 @@ defmodule Sower.ManagedDestinationTest do
 
     assert Enum.map(Deployment.pending_seeds(garden), & &1.id) == [seed.id]
 
-    assert {:ok, first_deploy} = Deployment.request_deployment(request)
+    SowerWeb.Endpoint.subscribe("garden:#{garden.sid}")
+    assert {:ok, request_id, pid} = Deployment.deploy_subscription(first)
+    monitor = Process.monitor(pid)
+    assert_receive %Phoenix.Socket.Broadcast{event: "deployment", payload: first_deploy}
+    assert first_deploy.request_id == request_id
+    assert_receive {:DOWN, ^monitor, :process, ^pid, _}
+    assert [%{action: nil}] = first_deploy.seed_deployments
+    persisted = Deployment.get_deployment_sid!(first_deploy.sid)
+
+    assert {:ok, _} =
+             Deployment.update_deployment(persisted, %{state: :completed, result: :success})
+
     assert Enum.map(Deployment.pending_seeds(garden), & &1.id) == [seed.id]
 
     assert {:ok, second_deploy} =
@@ -217,5 +252,57 @@ defmodule Sower.ManagedDestinationTest do
 
     assert second_sid == second.sid
     assert Deployment.pending_seeds(garden) == []
+  end
+
+  test "pending trigger preserves both managed destinations and explicit activation follows staging" do
+    garden = garden_fixture()
+    seed = seed_fixture(%{seed_type: "package"})
+
+    {:ok, _} =
+      SowerWeb.Presence.track(self(), "garden:presence", garden.sid, %{managed_profiles_v1: true})
+
+    subscriptions =
+      for name <- ["first", "second"] do
+        subscription_fixture(%{
+          garden_id: garden.id,
+          name: name,
+          seed_name: seed.name,
+          seed_type: seed.seed_type,
+          policy: [%{actions: ["stage", "activate"], triggers: ["manual"]}]
+        })
+      end
+
+    SowerWeb.Endpoint.subscribe("garden:#{garden.sid}")
+
+    request = %SowerClient.Orchestration.DeploymentRequest{
+      request_id: SowerClient.Sid.generate("req"),
+      subscription_sids: []
+    }
+
+    assert {:ok, _, pid} = Deployment.handle_deployment_request(request, garden)
+    monitor = Process.monitor(pid)
+    assert_receive %Phoenix.Socket.Broadcast{event: "deployment", payload: deployment}
+    assert_receive {:DOWN, ^monitor, :process, ^pid, _}
+
+    assert Enum.sort(Enum.map(deployment.seed_deployments, & &1.profile_name)) == [
+             "first",
+             "second"
+           ]
+
+    subscription = hd(subscriptions)
+
+    for action <- [:stage, :activate] do
+      assert {:ok, _, pid} = Deployment.deploy_subscription(subscription, action: action)
+      monitor = Process.monitor(pid)
+      assert_receive %Phoenix.Socket.Broadcast{event: "deployment", payload: explicit}
+      assert_receive {:DOWN, ^monitor, :process, ^pid, _}
+      refute explicit.skipped
+      assert [destination] = explicit.seed_deployments
+      assert destination.action == to_string(action)
+      persisted = Deployment.get_deployment_sid!(explicit.sid)
+
+      assert {:ok, _} =
+               Deployment.update_deployment(persisted, %{state: :completed, result: :success})
+    end
   end
 end
