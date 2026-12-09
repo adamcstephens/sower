@@ -41,6 +41,35 @@ rec {
       '';
     };
 
+  mkSeedPackage =
+    { pkgs, system }:
+    name: target:
+    let
+      type = target.meta.sower.seed.type or "package";
+    in
+    assert lib.assertMsg (builtins.elem type [
+      "package"
+      "service"
+    ]) "packages.${system}.${name}: meta.sower.seed.type must be package or service";
+    lib.nameValuePair "seed/${type}/${name}" (mkSeed {
+      inherit
+        pkgs
+        name
+        target
+        type
+        ;
+      tags = { inherit system; };
+    });
+
+  mkSeedDevShell =
+    { pkgs, system }:
+    name: target:
+    lib.nameValuePair "seed/devshell/${name}" (mkSeed {
+      inherit pkgs name target;
+      type = "devshell";
+      tags = { inherit system; };
+    });
+
   mkSeedNixos =
     name: nixosConfig:
     let

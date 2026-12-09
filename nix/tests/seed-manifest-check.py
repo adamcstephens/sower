@@ -52,6 +52,16 @@ assert home == {
         "release": "26.11",
     },
 }
+for wrapper, name, kind in zip(
+    sys.argv[9:], ("example", "daemon", "example"),
+    ("package", "service", "devshell"), strict=True,
+):
+    generated = json.loads((pathlib.Path(wrapper) / "seed.json").read_text())
+    assert generated == {
+        **manifest,
+        "name": name,
+        "seed_type": kind,
+    }
 validator = jsonschema.Draft7Validator(schema)
 for generated in (manifest, nixos, overridden, home):
     validator.validate(generated)

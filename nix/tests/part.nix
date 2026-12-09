@@ -1,4 +1,9 @@
-{ lib, self, ... }:
+{
+  inputs,
+  lib,
+  self,
+  ...
+}:
 {
   perSystem =
     {
@@ -22,6 +27,8 @@
       packages = {
         tests-seed-manifest = pkgs.callPackage ./seed-manifest.nix {
           sowerLib = self.lib;
+          inherit inputs;
+          sowerModule = self.flakeModules.sower;
         };
       };
     };
