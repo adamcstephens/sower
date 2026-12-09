@@ -113,14 +113,11 @@ defmodule Sower.Orchestration.Seed do
     end
   end
 
-  defp trigger_realtime_deploys(%Seed{seed_type: type} = seed)
-       when type in ["nixos", "home-manager", "nix-darwin"] do
+  defp trigger_realtime_deploys(%Seed{} = seed) do
     %{"seed_id" => seed.id, "org_id" => seed.org_id}
     |> Sower.Workers.RealtimeDeploy.new()
     |> Oban.insert()
   end
-
-  defp trigger_realtime_deploys(%Seed{}), do: :ok
 
   def create!(attrs, opts \\ []) do
     {:ok, seed} = create(attrs, opts)

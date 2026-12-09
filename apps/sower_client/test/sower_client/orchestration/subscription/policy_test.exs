@@ -430,9 +430,13 @@ defmodule SowerClient.Orchestration.Subscription.PolicyTest do
       assert {:allow, :activate} = Policy.evaluate(rules, :manual, @now, "home-manager")
     end
 
-    test "service supports stage and activate only" do
+    @tag :capture_log
+    test "registration-only seeds deny all realtime actions" do
       rules = [%{actions: ["stage", "activate", "restart"]}]
-      assert {:allow, :activate} = Policy.evaluate(rules, :manual, @now, "service")
+
+      for type <- ["service", "package", "devshell"] do
+        assert :deny = Policy.evaluate(rules, :realtime, @now, type)
+      end
     end
 
     test "unknown seed type denies all" do
@@ -503,12 +507,12 @@ defmodule SowerClient.Orchestration.Subscription.PolicyTest do
       assert :deny = Policy.evaluate(rules, :scheduled, @now, "nixos")
     end
 
-    test "staging only for service seed type" do
+    test "staging only for scheduled and realtime triggers" do
       rules = [%{actions: ["stage"], triggers: ["scheduled", "realtime"]}]
 
-      assert {:allow, :stage} = Policy.evaluate(rules, :scheduled, @now, "service")
-      assert {:allow, :stage} = Policy.evaluate(rules, :realtime, @now, "service")
-      assert :deny = Policy.evaluate(rules, :manual, @now, "service")
+      assert {:allow, :stage} = Policy.evaluate(rules, :scheduled, @now, "home-manager")
+      assert {:allow, :stage} = Policy.evaluate(rules, :realtime, @now, "home-manager")
+      assert :deny = Policy.evaluate(rules, :manual, @now, "home-manager")
     end
 
     test "everything allowed with manual confirmation for reboot" do

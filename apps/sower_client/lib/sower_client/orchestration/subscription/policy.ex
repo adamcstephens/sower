@@ -11,8 +11,7 @@ defmodule SowerClient.Orchestration.Subscription.Policy do
   @actions_by_seed_type %{
     "nixos" => ["stage", "activate", "restart"],
     "nix-darwin" => ["stage", "activate", "restart"],
-    "home-manager" => ["stage", "activate"],
-    "service" => ["stage", "activate"]
+    "home-manager" => ["stage", "activate"]
   }
 
   # Highest disruption first

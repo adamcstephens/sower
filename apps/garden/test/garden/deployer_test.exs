@@ -267,7 +267,7 @@ defmodule Garden.DeployerTest do
              )
     end
 
-    test "uses restart mode for service seed type with activate action" do
+    test "does not activate a service from an existing subscription" do
       deployment = %Deployment{
         sid: "dep_svc",
         seed_deployments: [seed_deploy_with_identity("seed_svc1", "service")]
@@ -285,7 +285,7 @@ defmodule Garden.DeployerTest do
 
       assert Enum.any?(
                logged_lines,
-               &(&1 =~ "[garden]" and &1 =~ "restart" and &1 =~ "seed-seed_svc1")
+               &(&1 =~ "staged seed-seed_svc1 (service), activation not permitted")
              )
     end
 

@@ -547,10 +547,12 @@ defmodule Garden.Deployer do
   end
 
   defp action_to_mode(:restart, _seed_type), do: "boot"
-  defp action_to_mode(:activate, "service"), do: "restart"
   defp action_to_mode(:activate, _seed_type), do: "switch"
   defp action_to_mode(:stage, _seed_type), do: nil
-  defp action_to_mode(nil, _seed_type), do: "switch"
+
+  defp action_to_mode(nil, seed_type) do
+    if "activate" in Map.get(Policy.actions_by_seed_type(), seed_type, []), do: "switch"
+  end
 
   defp report_seed_status(%Deployment{} = deployment, seed, status) do
     seed_status =
