@@ -128,8 +128,6 @@ let
       } "example" (shellTarget outputSystem)).value;
   };
   both = evaluateJobs {
-    packages.seeds.enable = true;
-    devshells.seeds.enable = true;
     devshells.enable = true;
   };
   hostJobs = both.${system};
@@ -176,12 +174,11 @@ assert
     "nixos/override"
   ];
 assert builtins.attrNames homeJobs == [ "home/example" ];
-assert checkJobs (evaluateJobs { }) (_: rawJobs);
+assert checkJobs (evaluateJobs { }) (s: rawJobs // packageSeeds s);
 assert checkJobs (evaluateJobs {
   packages.enable = false;
-  packages.seeds.enable = true;
-}) packageSeeds;
-assert checkJobs (evaluateJobs { devshells.seeds.enable = true; }) (s: rawJobs // shellSeeds s);
+  devshells.enable = true;
+}) (s: { "devshells/example" = shellTarget s; } // shellSeeds s);
 assert checkJobs both (
   s: rawJobs // { "devshells/example" = shellTarget s; } // packageSeeds s // shellSeeds s
 );

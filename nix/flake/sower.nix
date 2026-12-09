@@ -23,12 +23,10 @@ in
       };
 
       checks.enable = lib.mkEnableOption "building checks";
-      devshells.enable = lib.mkEnableOption "building devshells";
-      devshells.seeds.enable = lib.mkEnableOption "publishing devShells as devshell seed jobs";
+      devshells.enable = lib.mkEnableOption "building devshells and their seed manifests";
       home-manager.enable = lib.mkEnableOption "building home-manager configurations";
       nixos.enable = lib.mkEnableOption "building nixos configurations";
-      packages.enable = lib.mkEnableOption "building packages";
-      packages.seeds.enable = lib.mkEnableOption "publishing package and service seed jobs";
+      packages.enable = lib.mkEnableOption "building packages and their package or service seed manifests";
     };
   };
 
@@ -43,10 +41,10 @@ in
       { pkgs, system, ... }:
       {
         sowerJobs = lib.mkMerge [
-          (lib.mkIf cfg.packages.seeds.enable (
+          (lib.mkIf cfg.packages.enable (
             lib.mapAttrs' (sowerLib.mkSeedPackage { inherit pkgs system; }) (self.packages.${system} or { })
           ))
-          (lib.mkIf cfg.devshells.seeds.enable (
+          (lib.mkIf cfg.devshells.enable (
             lib.mapAttrs' (sowerLib.mkSeedDevShell { inherit pkgs system; }) (self.devShells.${system} or { })
           ))
         ];
