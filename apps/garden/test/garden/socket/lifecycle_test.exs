@@ -56,6 +56,22 @@ defmodule Garden.Socket.LifecycleTest do
     end
   end
 
+  test "legacy servers sync existing subscriptions without sending profile subscriptions" do
+    host = %Subscription{seed_type: "nixos"}
+
+    subscriptions = [
+      host | Enum.map(["package", "service", "devshell"], &%Subscription{seed_type: &1})
+    ]
+
+    assert Lifecycle.subscriptions_for_server(subscriptions, []) == [host]
+
+    assert Enum.map(
+             Lifecycle.subscriptions_for_server(subscriptions, ["package", "devshell"]),
+             & &1.seed_type
+           ) ==
+             ["nixos", "package", "devshell"]
+  end
+
   describe "merge_subscriptions/2" do
     test "merges server-assigned sids into config subscriptions" do
       config_subs = [

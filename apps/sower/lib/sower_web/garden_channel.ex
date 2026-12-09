@@ -22,6 +22,8 @@ defmodule SowerWeb.GardenChannel do
   alias SowerWeb.Presence
   require Logger
 
+  intercept ["deployment"]
+
   import SowerWeb.GardenChannel.Impl, only: [handle_schema: 2]
 
   def get_assigns(garden_sid) do
@@ -69,15 +71,26 @@ defmodule SowerWeb.GardenChannel do
 
     case authorize_private_join(topic_sid, params, access_token) do
       {:ok, garden} ->
+        profile_types =
+          SowerClient.Seed.negotiated_profile_types(params["subscription_profile_types"])
+
         socket =
           assign(socket,
             garden: garden,
-            direct_override: Map.get(params, "direct_override") == true
+            direct_override: Map.get(params, "direct_override") == true,
+            subscription_profile_types: profile_types
           )
 
         send(self(), :track_presence)
         send(self(), :reconcile_deployments)
-        {:ok, %{conn_sid: conn_sid, pending_deployments: true, deployment_logs: true}, socket}
+
+        {:ok,
+         %{
+           conn_sid: conn_sid,
+           pending_deployments: true,
+           deployment_logs: true,
+           subscription_profile_types: profile_types
+         }, socket}
 
       :error ->
         {:error, %{reason: "unauthorized"}}
@@ -202,7 +215,8 @@ defmodule SowerWeb.GardenChannel do
     {:ok, _} =
       Presence.track(self(), "garden:presence", socket.assigns.garden.sid, %{
         online_at: DateTime.utc_now(),
-        direct_override: socket.assigns.direct_override
+        direct_override: socket.assigns.direct_override,
+        subscription_profile_types: socket.assigns.subscription_profile_types
       })
 
     {:noreply, socket}
@@ -224,6 +238,20 @@ defmodule SowerWeb.GardenChannel do
     ref = SowerClient.Sid.generate()
     Logger.debug(msg: "Sending ping", ref: ref, component: :server, topic: socket.topic)
     push(socket, "ping", %{ref: ref})
+    {:noreply, socket}
+  end
+
+  @impl Phoenix.Channel
+  def handle_out("deployment", payload, socket) do
+    if Enum.all?(payload.seed_deployments, fn item ->
+         SowerClient.Seed.supported_target?(
+           item.seed.seed_type,
+           socket.assigns.subscription_profile_types
+         )
+       end) do
+      push(socket, "deployment", payload)
+    end
+
     {:noreply, socket}
   end
 

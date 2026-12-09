@@ -7,6 +7,7 @@ defmodule Garden.Deployer do
   """
 
   require Logger
+  require SowerClient.Seed
 
   alias Garden.Socket
 
@@ -546,6 +547,7 @@ defmodule Garden.Deployer do
     end
   end
 
+  defp action_to_mode(_action, type) when SowerClient.Seed.profile_type?(type), do: nil
   defp action_to_mode(:restart, _seed_type), do: "boot"
   defp action_to_mode(:activate, _seed_type), do: "switch"
   defp action_to_mode(:stage, _seed_type), do: nil

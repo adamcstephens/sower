@@ -24,7 +24,8 @@ defmodule Garden.Socket do
 
   def deploy(%SowerClient.Orchestration.Subscription{} = sub, opts \\ []) do
     force? = Keyword.get(opts, :force, false)
-    GenServer.cast(__MODULE__, {:deployment_request, sub, force?})
+    trigger = Keyword.get(opts, :trigger, "manual")
+    GenServer.cast(__MODULE__, {:deployment_request, sub, force?, trigger})
   end
 
   def observe_deployment(sub, force?, timeout_ms) do
@@ -203,8 +204,8 @@ defmodule Garden.Socket do
   def handle_call(message, from, socket), do: super(message, from, socket)
 
   @impl Slipstream
-  def handle_cast({:deployment_request, %{sid: sid}, force?}, socket) do
-    {:ok, upgrade_request} = Lifecycle.build_deployment_request(sid, force?)
+  def handle_cast({:deployment_request, %{sid: sid}, force?, trigger}, socket) do
+    {:ok, upgrade_request} = Lifecycle.build_deployment_request(sid, force?, trigger)
     {:ok, _ref} = push_message(socket, upgrade_request)
 
     {:noreply, socket}
@@ -259,7 +260,12 @@ defmodule Garden.Socket do
 
   @impl Slipstream
   def handle_cast(:sync_subscriptions, socket) do
-    config_subscriptions = Garden.Config.get().subscriptions
+    config_subscriptions =
+      Lifecycle.subscriptions_for_server(
+        Garden.Config.get().subscriptions,
+        Map.get(socket.assigns, :subscription_profile_types, [])
+      )
+
     tz = if Enum.any?(config_subscriptions, & &1.schedule), do: Scheduler.get_timezone()
 
     config_subscriptions =
@@ -288,7 +294,7 @@ defmodule Garden.Socket do
     Lifecycle.poll_on_connect_subscriptions(subscriptions)
     |> Enum.each(fn sub ->
       Task.Supervisor.start_child(Garden.TaskSupervisor, fn ->
-        deploy(sub)
+        deploy(sub, trigger: "poll_on_connect")
       end)
     end)
 
@@ -619,6 +625,10 @@ defmodule Garden.Socket do
       |> assign(:conn_sid, conn_sid)
       |> assign(:pending_deployments_supported, Map.get(reply, "pending_deployments", false))
       |> assign(:deployment_logs_supported, Map.get(reply, "deployment_logs", false))
+      |> assign(
+        :subscription_profile_types,
+        SowerClient.Seed.negotiated_profile_types(reply["subscription_profile_types"])
+      )
 
     {:ok, socket}
   end

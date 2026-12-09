@@ -5,7 +5,8 @@ defmodule Sower.Orchestration.Deployment do
   Pending plans select manually permitted subscriptions and use seed membership
   across successful and unresolved deployments, including multi-seed deployments.
   Requests use the existing asynchronous dispatch path; empty selectors select
-  only pending work.
+  only pending work. Profile deployments require a capable garden and a matching
+  subscription; direct deployment never targets these seeds.
   """
 
   use Sower.Schema
@@ -17,8 +18,10 @@ defmodule Sower.Orchestration.Deployment do
   alias Sower.Accounts.User
   alias Sower.Orchestration
   alias Sower.Orchestration.{DeploymentEvent, DeploymentPubSub, Garden, Seed, Subscription}
+  alias SowerClient.Orchestration.Subscription.Policy
 
   require Logger
+  require SowerClient.Seed
 
   @default_stale_after_seconds 2 * 60 * 60
   @default_stale_batch_size 100
@@ -86,10 +89,18 @@ defmodule Sower.Orchestration.Deployment do
       :direct_action,
       :direct_override
     ])
-    |> put_assoc(:seeds, Map.get(attrs, :seeds, deployment.seeds))
+    |> put_seed_associations(attrs)
     |> put_assoc(:subscriptions, Map.get(attrs, :subscriptions, deployment.subscriptions))
     |> validate_number(:retry_ordinal, greater_than: 0)
     |> validate_required([])
+  end
+
+  defp put_seed_associations(changeset, %{seed_deployments: rows}) do
+    put_assoc(changeset, :seed_deployments, rows)
+  end
+
+  defp put_seed_associations(changeset, attrs) do
+    put_assoc(changeset, :seeds, Map.get(attrs, :seeds, changeset.data.seeds))
   end
 
   # CRUD
@@ -151,7 +162,7 @@ defmodule Sower.Orchestration.Deployment do
 
     query
     |> Repo.all()
-    |> Repo.preload([:subscriptions, seeds: [:tags]])
+    |> Repo.preload([:subscriptions, :seed_deployments, seeds: [:tags]])
   end
 
   def get_deployment!(id), do: Repo.get!(__MODULE__, id)
@@ -243,7 +254,7 @@ defmodule Sower.Orchestration.Deployment do
       deployment =
         from(d in __MODULE__, where: d.id == ^deployment.id, lock: "FOR UPDATE")
         |> Repo.one()
-        |> Repo.preload([:seeds, :subscriptions])
+        |> Repo.preload([:garden, :subscriptions, :seed_deployments, seeds: [:tags]])
 
       cond do
         is_nil(deployment) ->
@@ -254,6 +265,12 @@ defmodule Sower.Orchestration.Deployment do
 
         deployment.result not in [:success, :failure] ->
           Repo.rollback(:deployment_not_retryable)
+
+        not supports_targets?(deployment.garden, deployment.seeds) ->
+          Repo.rollback(:garden_upgrade_required)
+
+        not profile_subscriptions_match?(deployment) ->
+          Repo.rollback(:seed_not_matching)
 
         true ->
           retry_in_progress? =
@@ -279,7 +296,16 @@ defmodule Sower.Orchestration.Deployment do
             attrs = %{
               garden_id: deployment.garden_id,
               content_hash: deployment.content_hash,
-              seeds: deployment.seeds,
+              seed_deployments:
+                Enum.map(
+                  deployment.seed_deployments,
+                  &Map.take(&1, [
+                    :seed_id,
+                    :subscription_sid,
+                    :subscription_action,
+                    :subscription_trigger
+                  ])
+                ),
               subscriptions: deployment.subscriptions,
               parent_deployment_id: deployment.id,
               retry_ordinal: max_retry_ordinal + 1,
@@ -292,7 +318,12 @@ defmodule Sower.Orchestration.Deployment do
                 DeploymentEvent.record_event(retry_deployment, :created, :user_retry, user.sid)
 
                 retry_deployment =
-                  Repo.preload(retry_deployment, [:garden, :subscriptions, seeds: [:tags]])
+                  Repo.preload(retry_deployment, [
+                    :garden,
+                    :subscriptions,
+                    :seed_deployments,
+                    seeds: [:tags]
+                  ])
 
                 request_id = SowerClient.Sid.generate("req")
 
@@ -318,9 +349,16 @@ defmodule Sower.Orchestration.Deployment do
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
     # 1. Gather what needs attention
-    overdue = Subscription.catch_up_overdue_schedules(garden, now: now)
+    overdue =
+      available_subscriptions(Subscription.catch_up_overdue_schedules(garden, now: now), garden)
+
     overdue_sub_ids = MapSet.new(overdue, & &1.id)
-    unresolved = list_unresolved_deployments_for_garden(garden)
+
+    unresolved =
+      garden
+      |> list_unresolved_deployments_for_garden()
+      |> Enum.filter(&supports_targets?(garden, &1.seeds))
+      |> Enum.filter(&profile_subscriptions_match?/1)
 
     # 2. Partition unresolved: replay those not superseded, cancel those that are
     {to_cancel, to_replay} =
@@ -446,21 +484,21 @@ defmodule Sower.Orchestration.Deployment do
   def pending_seeds(%Garden{} = garden) do
     garden
     |> pending_plan()
-    |> Enum.map(fn {_subscription, seed} -> seed end)
+    |> Enum.map(fn {_subscription, item} -> item.seed end)
     |> Enum.uniq_by(& &1.id)
   end
 
   defp pending_plan(%Garden{} = garden) do
     now = DateTime.utc_now()
 
-    deployed_seed_ids =
+    deployed =
       from(d in __MODULE__,
         join: sd in assoc(d, :seed_deployments),
         where:
           d.garden_id == ^garden.id and
             (sd.result == :success or d.result == :success or
                d.state in [:created, :dispatched, :acknowledged]),
-        select: sd.seed_id
+        select: {sd.seed_id, sd.subscription_sid, sd.subscription_action}
       )
       |> Repo.all()
       |> MapSet.new()
@@ -470,35 +508,28 @@ defmodule Sower.Orchestration.Deployment do
       order_by: [asc: s.inserted_at, asc: s.id]
     )
     |> Repo.all()
-    |> Enum.filter(fn subscription ->
-      match?(
-        {:allow, _},
-        SowerClient.Orchestration.Subscription.Policy.evaluate(
-          subscription.policy,
-          :manual,
-          now,
-          subscription.seed_type,
-          subscription.timezone
-        )
-      )
-    end)
-    |> Enum.flat_map(fn subscription ->
-      case match_seed(subscription) do
-        nil ->
-          []
+    |> available_subscriptions(garden)
+    |> Enum.flat_map(fn sub ->
+      with {:allow, action} <-
+             Policy.evaluate(sub.policy, :manual, now, sub.seed_type, sub.timezone),
+           %Seed{} = seed <- match_seed(sub) do
+        item = subscription_item(sub, seed, :manual, action)
+        {sid, cap} = if item.subscription_trigger, do: {sub.sid, item.action}, else: {nil, nil}
 
-        seed ->
-          if MapSet.member?(deployed_seed_ids, seed.id), do: [], else: [{subscription, seed}]
+        if MapSet.member?(deployed, {seed.id, sid, cap}) or
+             (cap == "stage" and MapSet.member?(deployed, {seed.id, sid, "activate"})),
+           do: [],
+           else: [{sub, item}]
+      else
+        _ -> []
       end
     end)
-    |> Enum.uniq_by(fn {_subscription, seed} -> seed.id end)
+    |> Enum.uniq_by(fn {_sub, item} -> item.seed.id end)
   end
 
   # Deployment request handling
 
   def deploy_subscription(%Subscription{} = sub, opts \\ []) do
-    alias SowerClient.Orchestration.Subscription.Policy
-
     subscription = Repo.preload(sub, :garden)
 
     case subscription.garden do
@@ -517,15 +548,15 @@ defmodule Sower.Orchestration.Deployment do
                subscription.seed_type,
                subscription.timezone
              ) do
-          {:allow, _action} ->
+          {:allow, action} ->
             case resolve_seed(subscription, opts) do
               {:ok, opts} ->
                 request_id = SowerClient.Sid.generate("req")
 
-                {:ok, request_id, pid} =
-                  process_deployment(request_id, [subscription], garden, opts)
+                opts =
+                  Keyword.merge(opts, subscription_trigger: trigger, subscription_action: action)
 
-                {:ok, request_id, pid}
+                process_deployment(request_id, [subscription], garden, opts)
 
               {:error, reason} ->
                 {:error, reason}
@@ -599,8 +630,6 @@ defmodule Sower.Orchestration.Deployment do
   end
 
   defp authorize_direct(%Garden{} = garden, %Seed{} = seed, opts) do
-    alias SowerClient.Orchestration.Subscription.Policy
-
     override? = Keyword.get(opts, :override, false)
     requested_action = Keyword.get(opts, :action)
     action = requested_action || "activate"
@@ -613,7 +642,7 @@ defmodule Sower.Orchestration.Deployment do
       override? and is_nil(Keyword.get(opts, :reason)) ->
         {:error, :override_reason_required}
 
-      to_string(action) not in supported_actions ->
+      SowerClient.Seed.profile_type?(seed.seed_type) or to_string(action) not in supported_actions ->
         {:error, :unsupported_action}
 
       override? ->
@@ -636,22 +665,49 @@ defmodule Sower.Orchestration.Deployment do
   end
 
   defp authorize_direct_override(%Garden{} = garden, action) do
+    if supports_capability?(garden, :direct_override),
+      do: {:ok, action, :direct_override},
+      else: {:error, :garden_upgrade_required}
+  end
+
+  defp supports_capability?(%Garden{} = garden, capability) do
+    case SowerWeb.Presence.get_by_key("garden:presence", garden.sid) do
+      %{metas: [_ | _] = metas} -> Enum.all?(metas, &(Map.get(&1, capability) == true))
+      _ -> false
+    end
+  end
+
+  defp supports_targets?(%Garden{} = garden, targets) do
+    supported = supported_profile_types(garden)
+    Enum.all?(targets, &SowerClient.Seed.supported_target?(&1.seed_type, supported))
+  end
+
+  defp available_subscriptions(subscriptions, %Garden{} = garden) do
+    supported = supported_profile_types(garden)
+    Enum.filter(subscriptions, &SowerClient.Seed.supported_target?(&1.seed_type, supported))
+  end
+
+  defp supported_profile_types(%Garden{} = garden) do
     case SowerWeb.Presence.get_by_key("garden:presence", garden.sid) do
       %{metas: [_ | _] = metas} ->
-        if Enum.all?(metas, &match?(%{direct_override: true}, &1)) do
-          {:ok, action, :direct_override}
-        else
-          {:error, :garden_upgrade_required}
-        end
+        Enum.filter(SowerClient.Seed.subscription_profile_types(), fn type ->
+          Enum.all?(metas, &(type in Map.get(&1, :subscription_profile_types, [])))
+        end)
 
       _ ->
-        {:error, :garden_upgrade_required}
+        []
     end
   end
 
   def request_deployment(%SowerClient.Orchestration.DeploymentRequest{} = request) do
     with {:ok, subs} <- validate_request_subscriptions(request.subscription_sids) do
-      do_deployment(request.request_id, subs, force: request.force)
+      if supports_targets?(hd(subs).garden, subs),
+        do:
+          do_deployment(request.request_id, subs,
+            force: request.force,
+            subscription_trigger: request.subscription_trigger || "manual"
+          ),
+        else: {:error, :garden_upgrade_required}
     else
       {:error, _} = err ->
         Logger.error(msg: "Failed to process deployment request", error: IO.inspect(err))
@@ -668,20 +724,12 @@ defmodule Sower.Orchestration.Deployment do
         {:ok, :no_pending}
 
       plan ->
-        subscriptions = Enum.map(plan, fn {subscription, _seed} -> subscription end)
-
-        seed_deployments =
-          Enum.map(plan, fn {subscription, seed} ->
-            %SowerClient.Orchestration.SeedDeployment{
-              seed: seed,
-              subscription_sid: subscription.sid
-            }
-          end)
+        {subscriptions, seed_deployments} = Enum.unzip(plan)
 
         process_deployment(request.request_id, subscriptions, garden,
           seed_deployments: seed_deployments,
           actor_sid: garden.sid,
-          event_reason: :realtime_triggered
+          event_reason: garden_request_reason(subscriptions, "manual")
         )
     end
   end
@@ -694,8 +742,10 @@ defmodule Sower.Orchestration.Deployment do
          {:ok, request_id, pid} <-
            process_deployment(request.request_id, subscriptions, garden,
              force: request.force,
+             subscription_trigger: request.subscription_trigger || "manual",
              actor_sid: garden.sid,
-             event_reason: :realtime_triggered
+             event_reason:
+               garden_request_reason(subscriptions, request.subscription_trigger || "manual")
            ) do
       {:ok, request_id, pid}
     else
@@ -704,6 +754,12 @@ defmodule Sower.Orchestration.Deployment do
   end
 
   def process_deployment(request_id, subscriptions, %Garden{} = garden, opts \\ []) do
+    if supports_targets?(garden, subscriptions),
+      do: start_deployment(request_id, subscriptions, garden, opts),
+      else: {:error, :garden_upgrade_required}
+  end
+
+  defp start_deployment(request_id, subscriptions, %Garden{} = garden, opts) do
     {:ok, pid} =
       Task.Supervisor.start_child(Sower.TaskSupervisor, fn ->
         Repo.put_org_id(garden.org_id)
@@ -887,34 +943,67 @@ defmodule Sower.Orchestration.Deployment do
     end
   end
 
-  defp do_deployment(request_id, subscriptions, opts) do
-    seed_deploys =
-      Keyword.get_lazy(opts, :seed_deployments, fn ->
-        subscriptions
-        |> Enum.reduce([], fn sub, acc ->
-          case Keyword.get(opts, :seed) || match_seed(sub) do
-            nil ->
-              acc
+  defp garden_request_reason(subscriptions, trigger) do
+    if Enum.any?(subscriptions, &SowerClient.Seed.profile_type?(&1.seed_type)) do
+      case trigger do
+        "manual" -> :user_triggered
+        "scheduled" -> :schedule_triggered
+        "poll_on_connect" -> :poll_on_connect
+      end
+    else
+      :realtime_triggered
+    end
+  end
 
-            seed ->
-              [
-                %SowerClient.Orchestration.SeedDeployment{
-                  seed: seed,
-                  subscription_sid: sub.sid
-                }
-                | acc
-              ]
-          end
-        end)
+  defp do_deployment(request_id, subscriptions, opts) do
+    plan =
+      Keyword.get_lazy(opts, :seed_deployments, fn ->
+        plan_subscription_items(subscriptions, opts)
       end)
 
-    dispatch_seed_deploys(
-      request_id,
-      hd(subscriptions).garden_id,
-      seed_deploys,
-      subscriptions,
-      opts
-    )
+    case plan do
+      {:error, _} = error ->
+        error
+
+      items ->
+        dispatch_seed_deploys(request_id, hd(subscriptions).garden_id, items, subscriptions, opts)
+    end
+  end
+
+  defp plan_subscription_items(subscriptions, opts) do
+    trigger = Keyword.get(opts, :subscription_trigger, :manual)
+    now = DateTime.utc_now()
+
+    Enum.reduce_while(subscriptions, [], fn sub, acc ->
+      case Keyword.get(opts, :seed) || match_seed(sub) do
+        nil ->
+          {:cont, acc}
+
+        %Seed{seed_type: type} = seed when SowerClient.Seed.profile_type?(type) ->
+          case Policy.evaluate(sub.policy, trigger, now, type, sub.timezone) do
+            {:allow, action} ->
+              cap = Policy.clamp_action(action, Keyword.get(opts, :subscription_action, action))
+              {:cont, [subscription_item(sub, seed, trigger, cap) | acc]}
+
+            {:confirm, _} ->
+              {:halt, {:error, :confirmation_required}}
+
+            :deny ->
+              {:halt, {:error, :policy_denied}}
+          end
+
+        seed ->
+          {:cont, [subscription_item(sub, seed, nil, nil) | acc]}
+      end
+    end)
+  end
+
+  defp subscription_item(%Subscription{} = sub, %Seed{} = seed, trigger, action) do
+    item = %SowerClient.Orchestration.SeedDeployment{subscription_sid: sub.sid, seed: seed}
+
+    if SowerClient.Seed.profile_type?(seed.seed_type),
+      do: %{item | action: to_string(action), subscription_trigger: to_string(trigger)},
+      else: item
   end
 
   defp dispatch_seed_deploys(request_id, garden_id, seed_deploys, subscriptions, opts) do
@@ -934,7 +1023,7 @@ defmodule Sower.Orchestration.Deployment do
 
       {:error, :seeds_not_found}
     else
-      content_hash = compute_content_hash(seeds)
+      content_hash = compute_content_hash(seed_deploys)
 
       Logger.debug(
         msg: "Processing deployment with matched seeds",
@@ -976,7 +1065,7 @@ defmodule Sower.Orchestration.Deployment do
                  state: :dispatched,
                  direct_action: Keyword.get(opts, :direct_action),
                  direct_override: Keyword.get(opts, :direct_override, false),
-                 seeds: seeds,
+                 seed_deployments: Enum.map(seed_deploys, &seed_row/1),
                  subscriptions: subscriptions
                }) do
             {:ok, deploy} ->
@@ -1014,9 +1103,24 @@ defmodule Sower.Orchestration.Deployment do
     end
   end
 
-  defp compute_content_hash(seeds) do
-    seeds
-    |> Enum.map(& &1.id)
+  defp seed_row(%SowerClient.Orchestration.SeedDeployment{subscription_trigger: nil} = item),
+    do: %{seed_id: item.seed.id}
+
+  defp seed_row(%SowerClient.Orchestration.SeedDeployment{} = item) do
+    %{
+      seed_id: item.seed.id,
+      subscription_sid: item.subscription_sid,
+      subscription_trigger: item.subscription_trigger,
+      subscription_action: item.action
+    }
+  end
+
+  defp compute_content_hash(items) do
+    items
+    |> Enum.map(fn
+      %{subscription_trigger: nil} = item -> item.seed.id
+      item -> "#{item.seed.id}/#{item.subscription_sid}/#{item.action}"
+    end)
     |> Enum.sort()
     |> Enum.join(":")
     |> then(&:crypto.hash(:sha256, &1))
@@ -1052,7 +1156,11 @@ defmodule Sower.Orchestration.Deployment do
   end
 
   defp build_seed_deployments(%__MODULE__{} = deployment) do
+    rows = Map.new(deployment.seed_deployments, &{&1.seed_id, &1})
+
     Enum.map(deployment.seeds, fn seed ->
+      row = Map.fetch!(rows, seed.id)
+
       subscription_sid =
         deployment.subscriptions
         |> Enum.find(fn sub ->
@@ -1065,10 +1173,31 @@ defmodule Sower.Orchestration.Deployment do
 
       %SowerClient.Orchestration.SeedDeployment{
         seed: seed,
-        subscription_sid: subscription_sid,
-        action: deployment.direct_action,
+        subscription_sid: row.subscription_sid || subscription_sid,
+        subscription_trigger: row.subscription_trigger,
+        action: row.subscription_action || deployment.direct_action,
         override: deployment.direct_override
       }
+    end)
+  end
+
+  defp profile_subscriptions_match?(%__MODULE__{} = deployment) do
+    rows = Map.new(deployment.seed_deployments, &{&1.seed_id, &1})
+
+    Enum.all?(deployment.seeds, fn seed ->
+      if SowerClient.Seed.profile_type?(seed.seed_type) do
+        row = Map.fetch!(rows, seed.id)
+
+        Enum.any?(deployment.subscriptions, fn sub ->
+          sub.sid == row.subscription_sid and sub.seed_type == seed.seed_type and
+            sub.seed_name == seed.name and
+            Enum.all?(sub.rules, fn rule ->
+              Enum.any?(seed.tags, &(&1.key == rule.key and &1.value == rule.value))
+            end)
+        end)
+      else
+        true
+      end
     end)
   end
 

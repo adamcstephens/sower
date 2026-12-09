@@ -15,7 +15,9 @@ defmodule Garden.Socket.CapabilityTest do
 
     assert_received command(%Slipstream.Commands.JoinTopic{
                       topic: "garden:override-capable-garden",
-                      payload: %{direct_override: true}
+                      payload: payload
                     })
+
+    assert payload == %{direct_override: true}
   end
 end

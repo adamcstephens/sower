@@ -1,4 +1,10 @@
 defmodule Sower.Orchestration.GardenSeedGeneration do
+  @moduledoc """
+  Reconciles garden profile generations against registered seeds. Subscription
+  profiles identify seeds by name, type, and artifact; legacy system profiles
+  can also register locally discovered generations.
+  """
+
   use Sower.Schema
   import Ecto.Changeset
   import Ecto.Query, warn: false
@@ -7,6 +13,7 @@ defmodule Sower.Orchestration.GardenSeedGeneration do
   alias Sower.Orchestration.{Garden, GardenPubSub, NixProfile, Seed}
 
   require Logger
+  require SowerClient.Seed
 
   schema "garden_seed_generations" do
     field :org_id, Ecto.UUID
@@ -139,8 +146,19 @@ defmodule Sower.Orchestration.GardenSeedGeneration do
       |> Enum.map(& &1.path)
       |> Enum.uniq()
 
+    query = from(s in Seed, where: s.artifact in ^artifacts)
+
+    {query, auto_register?} =
+      case profile.tags do
+        %{"seed_type" => type, "seed_name" => name} when SowerClient.Seed.profile_type?(type) ->
+          {from(s in query, where: s.seed_type == ^type and s.name == ^name), false}
+
+        _ ->
+          {query, true}
+      end
+
     seeds_by_artifact =
-      from(s in Seed, where: s.artifact in ^artifacts)
+      query
       |> Repo.all()
       |> Map.new(&{&1.artifact, &1})
 
@@ -148,7 +166,7 @@ defmodule Sower.Orchestration.GardenSeedGeneration do
       Enum.reduce(profile.generations, {[], seeds_by_artifact}, fn gen, {rows, seeds} ->
         {seed, seeds} =
           case Map.get(seeds, gen.path) do
-            nil ->
+            nil when auto_register? ->
               case Seed.find_or_register(garden, gen, profile) do
                 {:ok, seed} ->
                   {seed, Map.put(seeds, gen.path, seed)}

@@ -1,7 +1,10 @@
 defmodule SowerClient.Orchestration.Subscription.Policy do
+  @moduledoc "Evaluates deployment actions by seed type, trigger, and policy window."
+
   use SowerClient.Schema
 
   require Logger
+  require SowerClient.Seed
 
   alias SowerClient.Orchestration.Subscription.Window
 
@@ -11,7 +14,10 @@ defmodule SowerClient.Orchestration.Subscription.Policy do
   @actions_by_seed_type %{
     "nixos" => ["stage", "activate", "restart"],
     "nix-darwin" => ["stage", "activate", "restart"],
-    "home-manager" => ["stage", "activate"]
+    "home-manager" => ["stage", "activate"],
+    "package" => ["stage", "activate"],
+    "devshell" => ["stage", "activate"],
+    "service" => ["stage", "activate"]
   }
 
   # Highest disruption first
@@ -74,6 +80,10 @@ defmodule SowerClient.Orchestration.Subscription.Policy do
   def evaluate_action(rules, action, trigger, now, seed_type, timezone \\ "Etc/UTC") do
     evaluate_actions(rules, [to_string(action)], trigger, now, seed_type, timezone)
   end
+
+  defp evaluate_actions(_rules, _actions, trigger, _now, type, _timezone)
+       when trigger in [:direct, "direct"] and SowerClient.Seed.profile_type?(type),
+       do: :deny
 
   defp evaluate_actions(rules, actions, trigger, now, seed_type, timezone) do
     rules = rules |> normalize_rules() |> effective_rules()

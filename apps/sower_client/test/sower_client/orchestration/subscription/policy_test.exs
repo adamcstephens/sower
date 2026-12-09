@@ -431,11 +431,12 @@ defmodule SowerClient.Orchestration.Subscription.PolicyTest do
     end
 
     @tag :capture_log
-    test "registration-only seeds deny all realtime actions" do
-      rules = [%{actions: ["stage", "activate", "restart"]}]
-
+    test "profile subscriptions may stage or activate, never restart or deploy directly" do
       for type <- ["service", "package", "devshell"] do
-        assert :deny = Policy.evaluate(rules, :realtime, @now, type)
+        assert {:allow, :activate} = Policy.evaluate([], :manual, @now, type)
+        assert {:allow, :stage} = Policy.evaluate([%{actions: ["stage"]}], :realtime, @now, type)
+        assert :deny = Policy.evaluate([%{actions: ["restart"]}], :manual, @now, type)
+        assert :deny = Policy.evaluate([%{actions: ["activate"]}], :direct, @now, type)
       end
     end
 

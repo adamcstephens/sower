@@ -20,6 +20,12 @@ defmodule SowerClient.Orchestration.DeploymentRequest do
           description: "subscription sid allocated by Sower"
         }
       },
+      subscription_trigger: %Schema{
+        type: :string,
+        enum: ["manual", "scheduled", "poll_on_connect"],
+        nullable: true,
+        description: "Garden-originated trigger for a scoped profile deployment"
+      },
       force: %Schema{
         type: :boolean,
         default: false,

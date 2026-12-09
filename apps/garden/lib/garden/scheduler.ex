@@ -1,4 +1,6 @@
 defmodule Garden.Scheduler do
+  @moduledoc "Schedules garden subscription requests under their scheduled deployment policy."
+
   use Quantum, otp_app: :garden
 
   require Logger
@@ -107,7 +109,7 @@ defmodule Garden.Scheduler do
   end
 
   def deploy_if_not_cooled_down(sid, schedule, opts \\ []) do
-    deploy_fun = Keyword.get(opts, :deploy_fun, &Garden.Socket.deploy/1)
+    deploy_fun = Keyword.get(opts, :deploy_fun, &Garden.Socket.deploy(&1, trigger: "scheduled"))
     check_cooldown = Keyword.get(opts, :check_cooldown, &Garden.Storage.check_cooldown/1)
 
     read_subscriptions =

@@ -37,6 +37,30 @@ defmodule Sower.Orchestration.DeployDirectTest do
   end
 
   describe "policy path" do
+    test "profile seeds cannot deploy directly, even with a matching subscription and override",
+         %{
+           garden: garden
+         } do
+      garden = with_policy(garden, @direct_policy)
+      {:ok, _} = Presence.track(self(), "garden:presence", garden.sid, %{direct_override: true})
+
+      for type <- ["service", "package", "devshell"] do
+        seed = seed_fixture(%{seed_type: type})
+        subscription_fixture(%{garden_id: garden.id, seed_name: seed.name, seed_type: type})
+
+        for override <- [false, true] do
+          assert {:error, :unsupported_action} =
+                   Deployment.deploy_direct(garden, seed,
+                     override: override,
+                     action: "activate",
+                     reason: "repair"
+                   )
+        end
+      end
+
+      assert_no_dispatch()
+    end
+
     test "denies when the garden declares no policy", %{garden: garden, seed: seed} do
       assert {:error, :policy_denied} = Deployment.deploy_direct(garden, seed)
       assert_no_dispatch()

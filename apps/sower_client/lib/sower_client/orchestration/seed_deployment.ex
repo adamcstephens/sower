@@ -1,4 +1,6 @@
 defmodule SowerClient.Orchestration.SeedDeployment do
+  @moduledoc "A dispatched seed, with the trigger and action ceiling for matched profile subscriptions."
+
   use SowerClient.Schema
 
   OpenApiSpex.schema(%{
@@ -10,6 +12,12 @@ defmodule SowerClient.Orchestration.SeedDeployment do
         type: :string,
         description: "subscription sid associated with seed",
         nullable: true
+      },
+      subscription_trigger: %Schema{
+        type: :string,
+        enum: ["manual", "scheduled", "realtime", "poll_on_connect"],
+        nullable: true,
+        description: "Trigger authorizing this profile subscription's action"
       },
       action: %Schema{
         type: :string,

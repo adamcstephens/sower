@@ -717,6 +717,43 @@ defmodule Sower.OrchestrationTest do
       assert Enum.any?(seed.tags, fn tag -> tag.key == "garden_source" end)
     end
 
+    test "profile inventory resolves name, type and artifact without shadowing system generations" do
+      garden = garden_fixture()
+      host = seed_fixture()
+      package = seed_fixture(%{name: "tools", seed_type: "package"})
+
+      profiles =
+        for {path, artifact, tags} <- [
+              {"/nix/var/nix/profiles/system", host.artifact, %{}},
+              {"/profiles/tools", package.artifact,
+               %{"seed_type" => "package", "seed_name" => "tools"}},
+              {"/profiles/unmatched", package.artifact,
+               %{"seed_type" => "package", "seed_name" => "unmatched"}},
+              {"/profiles/service", package.artifact,
+               %{"seed_type" => "service", "seed_name" => "tools"}}
+            ] do
+          %SowerClient.Orchestration.GardenSeedProfile{
+            profile_path: path,
+            tags: tags,
+            generations: [
+              %SowerClient.Orchestration.GardenSeedGeneration{
+                path: artifact,
+                created: DateTime.utc_now(),
+                generation_number: 1,
+                is_current: true
+              }
+            ]
+          }
+        end
+
+      report = %SowerClient.Orchestration.GardenSeedsReport{profiles: profiles}
+      assert {:ok, :ok} = Orchestration.update_garden_seed_generations(report, garden)
+      rows = Orchestration.list_garden_seed_generation(garden)
+
+      assert Map.new(rows, &{&1.profile.profile_path, &1.seed_id}) ==
+               %{"/profiles/tools" => package.id, "/nix/var/nix/profiles/system" => host.id}
+    end
+
     test "uses existing seed when artifact is already known" do
       garden = garden_fixture()
       existing = seed_fixture()

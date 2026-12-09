@@ -44,12 +44,14 @@ defmodule Garden.Socket.Lifecycle do
   def rejection_action({:server_rejected, _status, :unknown_client}), do: :await_operator
   def rejection_action(_reason), do: :retry
 
-  def build_deployment_request(nil, _force?) do
+  def build_deployment_request(sid, force?, trigger \\ "manual")
+
+  def build_deployment_request(nil, _force?, _trigger) do
     DeploymentRequest.new(%{subscription_sids: []})
   end
 
-  def build_deployment_request(sid, force?) do
-    payload = %{subscription_sids: [sid]}
+  def build_deployment_request(sid, force?, trigger) do
+    payload = %{subscription_sids: [sid], subscription_trigger: trigger}
 
     payload =
       if force? do
@@ -59,6 +61,10 @@ defmodule Garden.Socket.Lifecycle do
       end
 
     DeploymentRequest.new(payload)
+  end
+
+  def subscriptions_for_server(subscriptions, profile_types) do
+    Enum.filter(subscriptions, &SowerClient.Seed.supported_target?(&1.seed_type, profile_types))
   end
 
   def merge_subscriptions(config_subscriptions, registered) do

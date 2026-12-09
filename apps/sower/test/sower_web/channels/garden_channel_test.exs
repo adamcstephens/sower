@@ -59,13 +59,29 @@ defmodule SowerWeb.GardenChannelTest do
           connect_info: %{x_headers: [{"x-auth-token", "boruta:#{token}"}]}
         )
 
-      assert {:ok, %{pending_deployments: true}, _socket} =
+      assert {:ok, %{pending_deployments: true, subscription_profile_types: []}, _socket} =
                subscribe_and_join(
                  socket,
                  SowerWeb.GardenChannel,
                  "garden:#{garden.sid}",
                  %{}
                )
+    end
+
+    test "negotiates only profile types supported by both peers" do
+      user = user_fixture()
+      Sower.Repo.put_org_id(user.org_id)
+      %{garden: garden, boruta_token: token} = create_garden_with_oauth()
+
+      {:ok, socket} =
+        connect(SowerWeb.GardenSocket, %{},
+          connect_info: %{x_headers: [{"x-auth-token", "boruta:#{token}"}]}
+        )
+
+      assert {:ok, %{subscription_profile_types: ["package", "devshell"]}, _socket} =
+               subscribe_and_join(socket, SowerWeb.GardenChannel, "garden:#{garden.sid}", %{
+                 "subscription_profile_types" => ["package", "devshell", "service"]
+               })
     end
 
     test "rejects join when garden does not exist" do
@@ -227,6 +243,96 @@ defmodule SowerWeb.GardenChannelTest do
 
       assert_no_dispatch()
     end
+  end
+
+  test "profile dispatch, retry and replay retain the matched subscription's trigger and action ceiling" do
+    user = user_fixture()
+    Sower.Repo.put_org_id(user.org_id)
+    %{garden: garden, boruta_token: token} = create_garden_with_oauth()
+    SowerWeb.Endpoint.subscribe("garden:presence")
+
+    seed =
+      seed_fixture(%{
+        name: "tool",
+        seed_type: "package",
+        tags: [%{key: "system", value: "x86_64-linux"}]
+      })
+
+    seed_fixture(%{
+      name: "tool",
+      seed_type: "package",
+      tags: [%{key: "system", value: "aarch64-linux"}]
+    })
+
+    sub =
+      subscription_fixture(%{
+        garden_id: garden.id,
+        seed_name: seed.name,
+        seed_type: seed.seed_type,
+        rules: [%{key: "system", op: "eq", value: "x86_64-linux"}],
+        policy: [
+          %{name: "stage", actions: ["stage"], triggers: ["realtime"]},
+          %{name: "install", actions: ["activate"], triggers: ["manual"]}
+        ]
+      })
+
+    assert {:error, :garden_upgrade_required} = Deployment.deploy_subscription(sub)
+
+    capable =
+      join_private(garden, token, %{"subscription_profile_types" => ["package", "devshell"]})
+
+    seed_sid = seed.sid
+    sub_sid = sub.sid
+
+    assert {:ok, _, _} = Deployment.deploy_subscription(sub, event_reason: :realtime_triggered)
+    assert_push "deployment", %{sid: sid, seed_deployments: [item]}
+
+    assert %{
+             action: "stage",
+             subscription_trigger: "realtime",
+             subscription_sid: ^sub_sid,
+             seed: %{sid: ^seed_sid}
+           } = item
+
+    assert Enum.map(Deployment.pending_seeds(garden), & &1.sid) == [seed_sid]
+
+    legacy = join_private(garden, token, %{})
+    assert {:error, :garden_upgrade_required} = Deployment.deploy_subscription(sub)
+    assert {:ok, %{replayed: []}} = Deployment.reconcile_deployments_on_connect(garden)
+    refute_push "deployment", _
+
+    Process.unlink(legacy.channel_pid)
+    close(legacy)
+    assert_receive %Phoenix.Socket.Broadcast{event: "presence_diff", payload: %{leaves: _}}, 1_000
+
+    assert {:ok, %{replayed: [%{sid: ^sid}]}} =
+             Deployment.reconcile_deployments_on_connect(garden)
+
+    assert_push "deployment", %{sid: ^sid, seed_deployments: [^item]}
+
+    deployment = Deployment.get_deployment_sid!(sid)
+
+    assert {:ok, finished} =
+             Deployment.update_deployment(deployment, %{state: :completed, result: :success})
+
+    assert {:ok, _retry} = Deployment.retry_deployment(finished, user.id)
+    assert_push "deployment", %{seed_deployments: [^item]}
+
+    ref =
+      push(capable, "deployment:request", %{
+        request_id: "manual-profile",
+        subscription_sids: [sub_sid],
+        subscription_trigger: "manual"
+      })
+
+    assert_reply ref, :ok, _
+
+    assert_push "deployment", %{
+      skipped: false,
+      seed_deployments: [
+        %{action: "activate", subscription_trigger: "manual", seed: %{sid: ^seed_sid}}
+      ]
+    }
   end
 
   describe "reconcile_deployments on join" do

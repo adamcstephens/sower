@@ -1,4 +1,9 @@
 defmodule Sower.Orchestration.SeedDeployment do
+  @moduledoc """
+  Tracks a seed's progress in a deployment and retains its profile subscription
+  authorization for retry and reconnect replay.
+  """
+
   use Sower.Schema
   import Ecto.Changeset
   import Ecto.Query, warn: false
@@ -11,6 +16,9 @@ defmodule Sower.Orchestration.SeedDeployment do
     belongs_to :deployment, Deployment
     field :log, :string
     field :result, Ecto.Enum, values: [:success, :failure]
+    field :subscription_sid, :string
+    field :subscription_trigger, :string
+    field :subscription_action, :string
 
     field :state, Ecto.Enum,
       values: [:pending, :downloading, :activating, :completed],
