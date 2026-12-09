@@ -79,7 +79,6 @@
                   pkgs.postgresql_17
                   pkgs.process-compose
                   pkgs.s5cmd
-                  pkgs.sd-switch
                 ]
                 ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                   # elixir

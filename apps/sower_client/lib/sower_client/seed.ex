@@ -4,7 +4,7 @@ defmodule SowerClient.Seed do
   use SowerClient.Schema
   use SowerClient.ChannelMessage, event: "get:seed"
 
-  @seed_types ["nixos", "home-manager", "nix-darwin", "service"]
+  @seed_types ["nixos", "home-manager", "nix-darwin", "service", "package", "devshell"]
 
   OpenApiSpex.schema(%{
     title: "Seed",

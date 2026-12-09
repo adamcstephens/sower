@@ -273,7 +273,9 @@
               "nixos",
               "home-manager",
               "nix-darwin",
-              "service"
+              "service",
+              "package",
+              "devshell"
             ],
             "type": "string",
             "x-struct": null,
@@ -411,7 +413,7 @@
   },
   "info": {
     "title": "sower",
-    "version": "0.13.5"
+    "version": "0.13.6"
   },
   "openapi": "3.0.0",
   "paths": {
@@ -920,7 +922,7 @@
             }
           },
           {
-            "description": "Seed type, one of [nixos, home-manager, nix-darwin, service]",
+            "description": "Seed type, one of [nixos, home-manager, nix-darwin, service, package, devshell]",
             "example": "nixos",
             "in": "query",
             "name": "seed_type",

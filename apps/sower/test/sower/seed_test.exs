@@ -1,11 +1,13 @@
 defmodule Sower.SeedTest do
   use Sower.DataCase
+  use Oban.Testing, repo: Sower.Repo
 
   import Sower.AccountsFixtures
   import Sower.OrchestrationFixtures
   import Sower.SeedFixtures
 
   alias Sower.Orchestration.Seed
+  alias Sower.Workers.RealtimeDeploy
 
   setup _ do
     org = organization_fixture()
@@ -34,6 +36,20 @@ defmodule Sower.SeedTest do
 
       %{id: id} = seed = seed_fixture(%{name: name})
       assert %Seed{id: ^id} = Seed.latest(seed.name, "nixos")
+    end
+
+    test "does not enqueue realtime deployment for registration-only seeds" do
+      for type <- ["package", "devshell", "service"] do
+        seed = seed_fixture(%{seed_type: type})
+        refute_enqueued(worker: RealtimeDeploy, args: %{seed_id: seed.id, org_id: seed.org_id})
+      end
+    end
+
+    test "enqueues realtime deployment for system and home-manager seeds" do
+      for type <- ["nixos", "home-manager", "nix-darwin"] do
+        seed = seed_fixture(%{seed_type: type})
+        assert_enqueued(worker: RealtimeDeploy, args: %{seed_id: seed.id, org_id: seed.org_id})
+      end
     end
 
     @tag :capture_log

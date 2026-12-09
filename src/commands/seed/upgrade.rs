@@ -17,6 +17,12 @@ pub struct Args {
 }
 
 pub async fn run(ctx: &Ctx, args: Args) -> Result<()> {
+    if ctx.seed_type.is_registration_only() {
+        bail!(
+            "activate for {} is not supported by this CLI",
+            ctx.seed_type
+        );
+    }
     if matches!(ctx.seed_type, SeedType::Nixos) && !rustix::process::geteuid().is_root() {
         bail!("upgrades for nixos must be run by root");
     }

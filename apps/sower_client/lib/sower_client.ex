@@ -102,6 +102,8 @@ defmodule SowerClient.Orchestration.SeedDeploymentLog do
 end
 
 defmodule SowerClient.SeedManifest do
+  @moduledoc "Versioned metadata for a built seed artifact, used during registration."
+
   use SowerClient.Schema
 
   OpenApiSpex.schema(%{
@@ -115,7 +117,7 @@ defmodule SowerClient.SeedManifest do
       name: %Schema{type: :string, minLength: 1},
       seed_type: %Schema{
         type: :string,
-        enum: ["nixos", "home-manager", "nix-darwin", "service"]
+        enum: SowerClient.Seed.seed_types()
       },
       artifact: %Schema{
         type: :string,

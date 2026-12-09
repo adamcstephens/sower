@@ -74,7 +74,8 @@ pub struct DeployArgs {
     #[arg(long, short = 'n')]
     name: Option<String>,
 
-    /// Seed type: nixos | home-manager | nix-darwin | service.
+    /// Seed type: nixos | home-manager | nix-darwin.
+    /// Register package, devshell, and service artifacts with `sower seed submit`.
     /// Defaults to the wrapper manifest's type, or nixos for raw artifacts.
     #[arg(long = "type", short = 't')]
     seed_type: Option<SeedType>,
@@ -154,6 +155,9 @@ fn validate(args: &DeployArgs) -> Result<()> {
     if args.override_policy && (args.reason.is_none() || args.action.is_none()) {
         bail!("--override requires both --action and --reason");
     }
+    if let Some(seed_type) = args.seed_type {
+        ensure_deployable(seed_type)?;
+    }
     if args.sudo {
         sudo::validate_target(args.copy_to.as_deref().expect("required by clap"))?;
         if args
@@ -162,6 +166,13 @@ fn validate(args: &DeployArgs) -> Result<()> {
         {
             bail!("--sudo supports nixos and home-manager activation");
         }
+    }
+    Ok(())
+}
+
+fn ensure_deployable(seed_type: SeedType) -> Result<()> {
+    if seed_type.is_registration_only() {
+        bail!("{seed_type} seeds cannot be deployed; register them with `sower seed submit`");
     }
     Ok(())
 }
@@ -185,7 +196,6 @@ fn deploy_sudo(args: &DeployArgs) -> Result<()> {
         }
         .to_owned(),
         reason: String::new(),
-        seeds: Vec::new(),
         network_action: None,
         execution_id: None,
         lease: None,
@@ -304,6 +314,7 @@ fn prepare_artifact(args: &DeployArgs) -> Result<PreparedArtifact> {
         )
     };
 
+    ensure_deployable(seed_type)?;
     if args.sudo && !matches!(seed_type, SeedType::Nixos | SeedType::HomeManager) {
         bail!("--sudo supports nixos and home-manager activation");
     }
@@ -984,7 +995,14 @@ mod tests {
 
     #[test]
     fn manifests_accept_supported_seed_types_and_string_tags() {
-        for seed_type in ["nixos", "home-manager", "nix-darwin", "service"] {
+        for seed_type in [
+            "nixos",
+            "home-manager",
+            "nix-darwin",
+            "package",
+            "devshell",
+            "service",
+        ] {
             let payload = serde_json::json!({
                 "version": 1, "name": "host", "seed_type": seed_type,
                 "artifact": "/nix/store/00000000000000000000000000000000-target",
@@ -996,6 +1014,14 @@ mod tests {
                 manifest.tags.get("owner").map(String::as_str),
                 Some("alice")
             );
+        }
+    }
+
+    #[test]
+    fn registration_only_seed_types_cannot_be_deployed() {
+        for seed_type in [SeedType::Package, SeedType::Devshell, SeedType::Service] {
+            let err = ensure_deployable(seed_type).unwrap_err();
+            assert!(err.to_string().contains("sower seed submit"));
         }
     }
 

@@ -12,6 +12,8 @@ pub enum SeedType {
     Nixos,
     HomeManager,
     NixDarwin,
+    Package,
+    Devshell,
     Service,
 }
 
@@ -21,6 +23,8 @@ impl SeedType {
             SeedType::Nixos => "nixos",
             SeedType::HomeManager => "home-manager",
             SeedType::NixDarwin => "nix-darwin",
+            SeedType::Package => "package",
+            SeedType::Devshell => "devshell",
             SeedType::Service => "service",
         }
     }
@@ -30,8 +34,14 @@ impl SeedType {
             SeedType::Nixos => types::SeedSeedType::Nixos,
             SeedType::HomeManager => types::SeedSeedType::HomeManager,
             SeedType::NixDarwin => types::SeedSeedType::NixDarwin,
+            SeedType::Package => types::SeedSeedType::Package,
+            SeedType::Devshell => types::SeedSeedType::Devshell,
             SeedType::Service => types::SeedSeedType::Service,
         }
+    }
+
+    pub fn is_registration_only(self) -> bool {
+        matches!(self, Self::Package | Self::Devshell | Self::Service)
     }
 }
 
@@ -49,21 +59,27 @@ impl FromStr for SeedType {
             "nixos" => Ok(SeedType::Nixos),
             "home-manager" => Ok(SeedType::HomeManager),
             "nix-darwin" => Ok(SeedType::NixDarwin),
+            "package" => Ok(SeedType::Package),
+            "devshell" => Ok(SeedType::Devshell),
             "service" => Ok(SeedType::Service),
             other => Err(anyhow!(
-                "unsupported seed type {other:?} (expected nixos | home-manager | nix-darwin | service)"
+                "unsupported seed type {other:?} (expected nixos | home-manager | nix-darwin | package | devshell | service)"
             )),
         }
     }
 }
 
 /// Verify a seed artifact has the structure expected for its type.
-/// Mirrors `preCheckSeed` in cmd/cli/seed.go.
+/// Registration-only artifacts do not need a marker but must exist locally.
 pub fn precheck(artifact: &Path, seed_type: SeedType) -> Result<()> {
     let marker: PathBuf = match seed_type {
         SeedType::HomeManager => artifact.join("hm-version"),
         SeedType::Nixos => artifact.join("nixos-version"),
-        SeedType::Service => artifact.join(".sower/systemd"),
+        SeedType::Package | SeedType::Devshell | SeedType::Service => {
+            std::fs::symlink_metadata(artifact)
+                .with_context(|| format!("missing artifact {}", artifact.display()))?;
+            return Ok(());
+        }
         SeedType::NixDarwin => bail!("nix-darwin submission is not supported"),
     };
     std::fs::metadata(&marker)
@@ -134,7 +150,7 @@ pub fn activate(seed_type: SeedType, store_path: &str, mode: &str) -> Result<()>
             cmd.arg(mode);
             run_inherited(cmd).context("switch-to-configuration")
         }
-        SeedType::NixDarwin | SeedType::Service => {
+        SeedType::NixDarwin | SeedType::Package | SeedType::Devshell | SeedType::Service => {
             bail!("activate for {seed_type} is not supported by this CLI")
         }
     }
@@ -181,6 +197,8 @@ mod tests {
             ("nixos", SeedType::Nixos),
             ("home-manager", SeedType::HomeManager),
             ("nix-darwin", SeedType::NixDarwin),
+            ("package", SeedType::Package),
+            ("devshell", SeedType::Devshell),
             ("service", SeedType::Service),
         ] {
             let parsed: SeedType = s.parse().unwrap();
@@ -209,6 +227,8 @@ mod tests {
             SeedType::NixDarwin.into_api(),
             types::SeedSeedType::NixDarwin
         );
+        assert_eq!(SeedType::Package.into_api(), types::SeedSeedType::Package);
+        assert_eq!(SeedType::Devshell.into_api(), types::SeedSeedType::Devshell);
         assert_eq!(SeedType::Service.into_api(), types::SeedSeedType::Service);
     }
 
@@ -247,11 +267,16 @@ mod tests {
     }
 
     #[test]
-    fn precheck_service_requires_sower_systemd() {
-        let dir = tempdir("precheck-service");
-        assert!(precheck(&dir, SeedType::Service).is_err());
-        std::fs::create_dir_all(dir.join(".sower/systemd")).unwrap();
-        precheck(&dir, SeedType::Service).unwrap();
+    fn registration_only_precheck_requires_an_existing_artifact_but_no_marker() {
+        let dir = tempdir("precheck-registration-only");
+        let file = dir.join("artifact");
+        std::fs::write(&file, "").unwrap();
+        for seed_type in [SeedType::Package, SeedType::Devshell, SeedType::Service] {
+            assert!(precheck(&dir.join("missing"), seed_type).is_err());
+            precheck(&dir, seed_type).unwrap();
+            precheck(&file, seed_type).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

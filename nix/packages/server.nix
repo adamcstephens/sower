@@ -1,6 +1,5 @@
 {
   lib,
-  pkgs,
 
   bashNonInteractive,
   beamPackages,
@@ -8,8 +7,6 @@
   esbuild,
   postgresql,
   postgresqlTestHook,
-  sowerLib,
-  sowerServicesHook,
   tailwindcss,
   tzdata,
   version,
@@ -35,27 +32,6 @@ beamPackages.mixRelease rec {
 
   # https://github.com/NixOS/nixpkgs/pull/558236
   buildInputs = [ bashNonInteractive ];
-
-  nativeBuildInputs = [
-    sowerServicesHook
-  ];
-
-  sowerServices = sowerLib.generateUnitFiles {
-    inherit pkgs;
-    config = {
-      services.sower = {
-        wantedBy = [
-          "multi-user.target"
-        ];
-
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "PLACEHOLDER_OUT/bin/sower start";
-          ExecStop = "PLACEHOLDER_OUT/bin/sower stop";
-        };
-      };
-    };
-  };
 
   mixNixDeps = callPackages ./umbrella-deps.nix { inherit beamPackages; };
 

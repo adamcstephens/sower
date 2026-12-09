@@ -23,7 +23,7 @@ pub struct SeedArgs {
     #[arg(long, short = 'n', global = true)]
     name: Option<String>,
 
-    /// Seed type: nixos | home-manager | nix-darwin | service
+    /// Seed type: nixos | home-manager | nix-darwin | package | devshell | service
     #[arg(long = "type", short = 't', global = true)]
     seed_type: Option<SeedType>,
 
@@ -40,6 +40,7 @@ enum SeedCommand {
     /// Reboot the local system if the active profile differs from the booted one.
     Reboot(reboot::Args),
     /// Submit a built artifact as a new seed.
+    /// Package, devshell, and service artifacts do not require markers.
     Submit(submit::Args),
     /// Fetch + realize + activate the latest seed.
     Upgrade(upgrade::Args),

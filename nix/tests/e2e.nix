@@ -12,7 +12,6 @@ let
 
   npins = import ./npins;
 
-  simple-service = flake.packages.${system}.tests-simple-service;
   gardenPkg = flake.packages.${system}.garden;
   activatorPkg = flake.packages.${system}.activator;
   delayedActivatorPkg = pkgs.writeShellApplication {
@@ -53,11 +52,6 @@ testers.runNixOSTest {
           system.switch.enable = true;
           # without trying to install grub
           boot.loader.grub.enable = false;
-
-          # expose more paths to test vm
-          virtualisation.additionalPaths = [
-            simple-service
-          ];
 
           environment.systemPackages = [
             sowerPkg

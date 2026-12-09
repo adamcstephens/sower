@@ -2,9 +2,7 @@ use anyhow::{Context, Result, anyhow};
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 
-use super::activate::{
-    self, OutputCallback, REQ_REBOOT, REQ_SERVICES, SEED_HOME_MANAGER, SEED_NIXOS,
-};
+use super::activate::{self, OutputCallback, REQ_REBOOT, SEED_HOME_MANAGER, SEED_NIXOS};
 use super::log_tee::CallbackSlot;
 use super::protocol::{Request, Response, ResponseType};
 
@@ -30,7 +28,7 @@ pub(super) fn run_with_network<R: BufRead>(
 ) -> Result<()> {
     let send = |resp: &Response| send_response(&writer, resp);
 
-    let mut req = match read_request(&mut reader) {
+    let req = match read_request(&mut reader) {
         Ok(req) => req,
         Err(err) => {
             tracing::error!(?err, "Failed to read request");
@@ -81,7 +79,7 @@ pub(super) fn run_with_network<R: BufRead>(
         req.reason
     );
 
-    if let Err(err) = validate(&mut req) {
+    if let Err(err) = validate(&req) {
         tracing::warn!(id = %req.id, %err, "Invalid request");
         send(&Response::error(req.id, err.to_string()));
         return Ok(());
@@ -141,23 +139,11 @@ fn read_request<R: BufRead>(reader: &mut R) -> Result<Request> {
     serde_json::from_str(&line).context("invalid JSON")
 }
 
-fn validate(req: &mut Request) -> Result<()> {
+fn validate(req: &Request) -> Result<()> {
     if req.id.is_empty() {
         return Err(anyhow!("missing request ID"));
     }
     if req.kind == REQ_REBOOT {
-        return Ok(());
-    }
-    if req.kind == REQ_SERVICES {
-        if req.seeds.is_empty() {
-            return Err(anyhow!("services request requires at least one seed"));
-        }
-        for seed in &req.seeds {
-            if seed.name.is_empty() {
-                return Err(anyhow!("seed name must not be empty"));
-            }
-            validate_store_path(&seed.path)?;
-        }
         return Ok(());
     }
     if req.kind != SEED_NIXOS && req.kind != SEED_HOME_MANAGER {
@@ -183,65 +169,16 @@ fn validate_store_path(path: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::activator::protocol::SeedRef;
-
-    fn req(kind: &str) -> Request {
-        Request {
-            id: "id1".to_string(),
-            kind: kind.to_string(),
-            path: String::new(),
-            mode: String::new(),
-            reason: String::new(),
-            seeds: Vec::new(),
-            network_action: None,
-            execution_id: None,
-            lease: None,
-        }
-    }
 
     #[test]
-    fn services_request_requires_seeds() {
-        let mut r = req(REQ_SERVICES);
-        assert!(validate(&mut r).is_err());
-    }
+    fn rejects_legacy_services_request() {
+        let input = br#"{"id":"old","type":"services","seeds":[{"name":"foo","path":"/nix/store/aaa-foo"}]}"#;
+        let writer = Arc::new(Mutex::new(Vec::new()));
+        run(&input[..], writer.clone(), &CallbackSlot::new()).unwrap();
 
-    #[test]
-    fn services_request_accepts_valid_seeds() {
-        let mut r = req(REQ_SERVICES);
-        r.seeds = vec![SeedRef {
-            name: "foo".to_string(),
-            path: "/nix/store/aaa-foo".to_string(),
-        }];
-        assert!(validate(&mut r).is_ok());
-    }
-
-    #[test]
-    fn services_request_rejects_non_store_path() {
-        let mut r = req(REQ_SERVICES);
-        r.seeds = vec![SeedRef {
-            name: "foo".to_string(),
-            path: "/tmp/foo".to_string(),
-        }];
-        assert!(validate(&mut r).is_err());
-    }
-
-    #[test]
-    fn services_request_rejects_path_traversal() {
-        let mut r = req(REQ_SERVICES);
-        r.seeds = vec![SeedRef {
-            name: "foo".to_string(),
-            path: "/nix/store/../etc".to_string(),
-        }];
-        assert!(validate(&mut r).is_err());
-    }
-
-    #[test]
-    fn services_request_rejects_empty_seed_name() {
-        let mut r = req(REQ_SERVICES);
-        r.seeds = vec![SeedRef {
-            name: String::new(),
-            path: "/nix/store/aaa-foo".to_string(),
-        }];
-        assert!(validate(&mut r).is_err());
+        let response: Response = serde_json::from_slice(&writer.lock().unwrap()).unwrap();
+        assert_eq!(response.id, "old");
+        assert!(matches!(response.kind, ResponseType::Error));
+        assert_eq!(response.data, "invalid type: services");
     }
 }

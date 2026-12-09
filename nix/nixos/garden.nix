@@ -25,9 +25,6 @@ let
   jsonConfig = json.generate "sower-client.json" gardenSettings;
   networkCleanup = "+${lib.getExe activatorCfg.package} activator --network-policy ${activatorCfg.network.policyFile} --network-cleanup --network-instance sower-garden.service";
 
-  # TODO re-enable services support
-  manageServices = false;
-
   adminScript = pkgs.writeShellApplication {
     name = "sower-garden";
 
@@ -121,10 +118,6 @@ in
         assertion = activatorCfg.enable || !config.security.sudo-rs.enable;
         message = "sudo-rs is not supported";
       }
-    ];
-
-    boot.extraSystemdUnitPaths = lib.optionals manageServices [
-      "/etc/sower/systemd/system"
     ];
 
     environment.etc."sower/client.json".source = lib.mkIf (cfg.settings != null) jsonConfig;
@@ -334,11 +327,6 @@ in
           });
         '';
     };
-
-    systemd.tmpfiles.rules = lib.optionals manageServices [
-      "d /etc/sower 0755 root root"
-      "L /etc/sower/systemd - - - - /nix/var/nix/profiles/sower/services-units/systemd"
-    ];
 
     users.groups.sower-garden = { };
     users.users.sower-garden = {

@@ -16,6 +16,8 @@
                 "home-manager"
                 "nix-darwin"
                 "service"
+                "package"
+                "devshell"
               ]
             );
             description = "Seed type override; null uses nixos.";
