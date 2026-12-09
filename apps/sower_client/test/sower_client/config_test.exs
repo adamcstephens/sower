@@ -350,6 +350,40 @@ defmodule SowerClient.ConfigTest do
       assert config.policy["direct_push"].triggers == ["direct"]
     end
 
+    test "accepts one profile per seed type and name" do
+      config =
+        load_subscriptions(%{
+          "tools" => profile_subscription("package"),
+          "shell" => profile_subscription("devshell")
+        })
+
+      assert Enum.sort(Enum.map(config.subscriptions, & &1.seed_type)) == ["devshell", "package"]
+    end
+
+    test "rejects ambiguous or unsafe profile subscriptions" do
+      sub = profile_subscription("package")
+
+      for {subscriptions, message} <- [
+            {%{"a" => sub, "b" => sub}, ~r/duplicate.*package/},
+            {%{"../escape" => sub}, ~r/invalid profile subscription name/},
+            {%{"a" => Map.put(sub, "rules", [])}, ~r/system/}
+          ] do
+        assert_raise ArgumentError, message, fn -> load_subscriptions(subscriptions) end
+      end
+    end
+
+    test "selects separate system and user profile roots" do
+      with_env(%{"USER" => "sower-garden"}, fn ->
+        config = Config.load(skip_config_file: true)
+        assert config.profiles_directory == "/nix/var/nix/profiles/sower"
+      end)
+
+      with_env(%{"USER" => "alice", "XDG_STATE_HOME" => "/alice/state"}, fn ->
+        config = Config.load(skip_config_file: true)
+        assert config.profiles_directory == "/alice/state/nix/profiles/sower"
+      end)
+    end
+
     test "defaults garden policy to empty, which denies direct deploys" do
       config = Config.load(skip_config_file: true)
 
@@ -369,6 +403,14 @@ defmodule SowerClient.ConfigTest do
                  spec
                )
     end
+  end
+
+  defp load_subscriptions(subscriptions) do
+    Config.load(skip_config_file: true, overrides: %{"subscriptions" => subscriptions})
+  end
+
+  defp profile_subscription(type) do
+    %{"seed_type" => type, "seed_name" => "tool", "rules" => ["system=x86_64-linux"]}
   end
 
   # Helper to temporarily set environment variables

@@ -9,6 +9,16 @@ let
   activatorCfg = config.services.sower.activator;
   json = pkgs.formats.json { };
   jsonType = json.type;
+  subscriptions = import ../garden-subscriptions.nix { inherit lib pkgs; };
+  profiles = subscriptions.profiles cfg.settings.subscriptions;
+  profilesDirectory = "/nix/var/nix/profiles/sower";
+  profileDirectories = lib.unique (
+    [ profilesDirectory ]
+    ++ lib.concatMap (sub: [
+      "${profilesDirectory}/${sub.seed_type}"
+      "${profilesDirectory}/${sub.seed_type}/${sub.name}"
+    ]) profiles
+  );
 
   # The garden BEAM binds this admin socket itself (no .socket unit); the dir is
   # provided by RuntimeDirectory below.
@@ -19,6 +29,7 @@ let
     cfg.settings
     // {
       admin_socket = adminSocketPath;
+      profiles_directory = profilesDirectory;
     }
     // (lib.optionalAttrs activatorCfg.enable { activator_socket = activatorCfg.socketPath; });
 
@@ -86,7 +97,7 @@ in
         type = lib.types.submodule {
           freeformType = jsonType;
 
-          options = { };
+          options.subscriptions = subscriptions.option;
         };
         description = "Sower client (garden and cli) configuration file";
         default = { };
@@ -130,6 +141,8 @@ in
       enable = lib.mkDefault true;
       allowedGroups = [ "sower-garden" ];
     };
+
+    systemd.tmpfiles.rules = map (dir: "d ${dir} 0755 sower-garden sower-garden -") profileDirectories;
 
     systemd.services.sower-garden = {
       wantedBy = [ "multi-user.target" ];
@@ -256,7 +269,10 @@ in
           "/dev/kvm rw"
           "/dev/net/tun rw"
         ];
-        ReadWritePaths = lib.optionals activatorCfg.network.enable [
+        ReadWritePaths = [
+          profilesDirectory
+        ]
+        ++ lib.optionals activatorCfg.network.enable [
           activatorCfg.network.stateDirectory
           "/run/sower-network-ownership"
         ];

@@ -4,6 +4,8 @@ defmodule Garden.Deployer do
 
   An optional local observer receives each seed's actual worker start before
   realization, independently of websocket status delivery or deployment completion.
+  Native subscription profiles require the currently configured seed selectors and
+  local activation policy; a direct action never selects a subscription profile.
   """
 
   require Logger
@@ -144,28 +146,45 @@ defmodule Garden.Deployer do
         send(observer, {:deployment_wait, deployment.request_id, {:started, seed.sid}})
       end
 
-      downloading_line = decision_line("downloading #{seed.name} (#{seed.seed_type})")
-      report_seed_status_fun.(deployment, seed, :downloading)
-      on_output = &Garden.DeploymentLog.output(Map.fetch!(logs, seed.sid), &1)
+      case plan_deployment(
+             seed_deploy,
+             find_subscription_fun,
+             garden_config_fun,
+             activate_seed_fun
+           ) do
+        {:ok, resolve} ->
+          downloading_line = decision_line("downloading #{seed.name} (#{seed.seed_type})")
+          report_seed_status_fun.(deployment, seed, :downloading)
+          on_output = &Garden.DeploymentLog.output(Map.fetch!(logs, seed.sid), &1)
 
-      realized =
-        if is_function(realize_seed_fun, 2),
-          do: realize_seed_fun.(seed_deploy, on_output),
-          else: realize_seed_fun.(seed_deploy)
+          realized =
+            if is_function(realize_seed_fun, 2),
+              do: realize_seed_fun.(seed_deploy, on_output),
+              else: realize_seed_fun.(seed_deploy)
 
-      Garden.DeploymentLog.flush(Map.fetch!(logs, seed.sid))
-      {downloading_line, realized}
+          Garden.DeploymentLog.flush(Map.fetch!(logs, seed.sid))
+          {resolve, downloading_line, realized}
+
+        {:error, reason} ->
+          {:rejected, seed_deploy, reason}
+      end
     end)
     |> async_stream_fun.(fn
-      {:ok, {downloading_line, {:ok, %SeedDeployment{seed: seed} = seed_deploy, download_output}}} ->
-        subscription = find_subscription_fun.(seed_deploy.subscription_sid) || %Subscription{}
+      {:ok, {:rejected, %SeedDeployment{seed: seed} = sd, reason}} ->
+        report_seed_result_fun.(deployment, seed, :failure, [
+          decision_line(activation_error(reason, sd))
+        ])
 
+        {:error, reason}
+
+      {:ok,
+       {resolve, downloading_line,
+        {:ok, %SeedDeployment{seed: seed} = seed_deploy, download_output}}} ->
         preamble =
           [downloading_line | download_output] ++
             [decision_line("realized #{seed.name} (#{seed.seed_type})")]
 
-        with action when is_atom(action) <-
-               resolve_action(seed_deploy, subscription, garden_config_fun) do
+        with {:ok, action, activate} <- resolve.() do
           mode = action_to_mode(action, seed.seed_type)
 
           result =
@@ -210,10 +229,7 @@ defmodule Garden.Deployer do
               report_seed_status_fun.(deployment, seed, :activating)
               on_output = &Garden.DeploymentLog.output(Map.fetch!(logs, seed.sid), &1)
 
-              result =
-                if is_function(activate_seed_fun, 3),
-                  do: activate_seed_fun.(seed, mode, on_output),
-                  else: activate_seed_fun.(seed, mode)
+              result = activate.(mode, on_output)
 
               case result do
                 {:ok, output} ->
@@ -253,8 +269,13 @@ defmodule Garden.Deployer do
                       ]
                   )
 
-                {:error, _reason} ->
-                  :ok
+                {:error, reason} ->
+                  report_seed_result_fun.(
+                    deployment,
+                    seed,
+                    :failure,
+                    preamble ++ [inspect(reason)]
+                  )
               end
 
               result
@@ -265,24 +286,19 @@ defmodule Garden.Deployer do
 
           {:resolved_action, result, direct_action}
         else
-          {:error, :unsupported_action} = error ->
+          {:error, reason} = error ->
             report_seed_result_fun.(
               deployment,
               seed,
               :failure,
-              preamble ++
-                [
-                  decision_line(
-                    "action #{seed_deploy.action} is not supported for #{seed.seed_type}"
-                  )
-                ]
+              preamble ++ [decision_line(activation_error(reason, seed_deploy))]
             )
 
             error
         end
 
       {:ok,
-       {downloading_line,
+       {_resolve, downloading_line,
         {:error, :failed_to_realize, %SeedDeployment{seed: seed} = _seed_deploy, download_output}}} ->
         report_seed_result_fun.(
           deployment,
@@ -296,7 +312,7 @@ defmodule Garden.Deployer do
 
         {:error, :failed_to_realize, seed}
 
-      {:ok, {_downloading_line, {:error, _, _} = error}} ->
+      {:ok, {_resolve, _downloading_line, {:error, _, _} = error}} ->
         error
 
       {:exit, error} ->
@@ -341,6 +357,9 @@ defmodule Garden.Deployer do
 
         {:error, :failed_to_realize, seed_deploy, output}
     end
+  rescue
+    e in ErlangError ->
+      {:error, :failed_to_realize, seed_deploy, ["Cannot run nix-store: #{Exception.message(e)}"]}
   end
 
   def async_stream(enumerable, func) do
@@ -350,6 +369,114 @@ defmodule Garden.Deployer do
       timeout: 5 * 60_000
     )
   end
+
+  defp plan_deployment(%SeedDeployment{} = sd, find, config_fun, _activate)
+       when SowerClient.Seed.profile_type?(sd.seed.seed_type) do
+    trigger = sd.subscription_trigger
+
+    cond do
+      sd.seed.seed_type not in SowerClient.Seed.subscription_profile_types() ->
+        {:error, :unsupported_profile_request}
+
+      not Garden.Seed.profile_artifact?(sd.seed.artifact) ->
+        {:error, :invalid_store_path}
+
+      sd.action not in ["stage", "activate"] or sd.override == true or
+          trigger not in ["manual", "scheduled", "realtime", "poll_on_connect"] ->
+        {:error, :unsupported_profile_request}
+
+      not is_binary(sd.subscription_sid) ->
+        {:error, :subscription_mismatch}
+
+      true ->
+        config = config_fun.()
+
+        with %Subscription{sid: sid} = registered when sid == sd.subscription_sid <-
+               find.(sd.subscription_sid),
+             %Subscription{} = sub <-
+               Enum.find(
+                 config.subscriptions,
+                 &matches_profile_subscription?(&1, registered, sd.seed)
+               ),
+             {:ok, cap} <- permitted_profile_action(sd, sub, sd.action) do
+          {:ok,
+           fn ->
+             with {:ok, action} <- permitted_profile_action(sd, sub, cap) do
+               {:ok, action,
+                fn _mode, output -> Garden.Seed.activate_profile(sd.seed, sub, config, output) end}
+             else
+               {:error, _} = error -> error
+             end
+           end}
+        else
+          {:error, _} = error -> error
+          _ -> {:error, :subscription_mismatch}
+        end
+    end
+  end
+
+  defp plan_deployment(%SeedDeployment{} = sd, find, config_fun, activate) do
+    {:ok,
+     fn ->
+       subscription = find.(sd.subscription_sid) || %Subscription{}
+
+       case resolve_action(sd, subscription, config_fun) do
+         {:error, _} = error ->
+           error
+
+         action ->
+           {:ok, action,
+            fn mode, on_output ->
+              if is_function(activate, 3),
+                do: activate.(sd.seed, mode, on_output),
+                else: activate.(sd.seed, mode)
+            end}
+       end
+     end}
+  end
+
+  defp permitted_profile_action(%SeedDeployment{} = sd, %Subscription{} = sub, cap) do
+    case Policy.evaluate(
+           sub.policy,
+           sd.subscription_trigger,
+           DateTime.utc_now(),
+           sub.seed_type,
+           sub.timezone
+         ) do
+      {:allow, permitted} -> {:ok, Policy.clamp_action(cap, permitted)}
+      _ -> {:error, :policy_denied}
+    end
+  end
+
+  defp matches_profile_subscription?(
+         %Subscription{} = local,
+         %Subscription{} = registered,
+         %SowerClient.Seed{} = seed
+       ) do
+    local.name == registered.name and local.seed_name == registered.seed_name and
+      local.seed_type == registered.seed_type and local.seed_name == seed.name and
+      local.seed_type == seed.seed_type and
+      Enum.all?(local.rules || [], fn rule ->
+        rule.op == "eq" and
+          Enum.any?(seed.tags || [], &(&1.key == rule.key and &1.value == rule.value))
+      end)
+  end
+
+  defp activation_error(:invalid_store_path, %SeedDeployment{}),
+    do: "Expected an exact Nix store output path"
+
+  defp activation_error(:unsupported_profile_request, %SeedDeployment{} = sd),
+    do:
+      "direct requests or invalid subscription actions are not supported for #{sd.seed.seed_type}"
+
+  defp activation_error(:policy_denied, %SeedDeployment{} = sd),
+    do: "local subscription policy does not permit #{sd.subscription_trigger} deployment"
+
+  defp activation_error(:unsupported_action, %SeedDeployment{} = sd),
+    do: "action #{sd.action} is not supported for #{sd.seed.seed_type}"
+
+  defp activation_error(:subscription_mismatch, %SeedDeployment{} = sd),
+    do: "no matching local subscription for #{sd.seed.name} (#{sd.seed.seed_type})"
 
   # Nil actions retain subscription policy. Direct actions are locally clamped
   # unless the server authorized an override of deployment policy.
@@ -547,7 +674,6 @@ defmodule Garden.Deployer do
     end
   end
 
-  defp action_to_mode(_action, type) when SowerClient.Seed.profile_type?(type), do: nil
   defp action_to_mode(:restart, _seed_type), do: "boot"
   defp action_to_mode(:activate, _seed_type), do: "switch"
   defp action_to_mode(:stage, _seed_type), do: nil

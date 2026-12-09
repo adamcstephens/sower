@@ -267,26 +267,127 @@ defmodule Garden.DeployerTest do
              )
     end
 
-    test "does not activate a service from an existing subscription" do
-      deployment = %Deployment{
-        sid: "dep_svc",
-        seed_deployments: [seed_deploy_with_identity("seed_svc1", "service")]
+    @tag :tmp_dir
+    test "authorized subscriptions retain native generations", %{
+      tmp_dir: root
+    } do
+      payload = Path.join(root, "tool")
+
+      artifacts =
+        for version <- [1, 2] do
+          File.write!(payload, "version #{version}")
+          {output, 0} = System.cmd("nix-store", ["--add", payload])
+          String.trim(output)
+        end
+
+      for type <- ["package", "devshell"] do
+        for {artifact, generation} <- Enum.with_index(artifacts, 1) do
+          {sd, sub} = profile_request(type, artifact)
+          lines = deploy_profile(sd, sub, sub, root)
+          assert Enum.any?(lines, &(&1 =~ "activating upstream"))
+          profile = Path.join([root, type, sub.name, "profile"])
+          assert File.read_link!(profile) == "profile-#{generation}-link"
+          assert File.read_link!(profile <> "-1-link") == hd(artifacts)
+          assert File.read_link!(profile <> "-#{generation}-link") == artifact
+        end
+      end
+    end
+
+    @tag :tmp_dir
+    test "service installs are rejected before realization", %{tmp_dir: root} do
+      {sd, sub} = profile_request("service")
+      assert Enum.any?(deploy_profile(sd, sub, sub, root), &(&1 =~ "not supported"))
+      refute_received :realized_profile
+    end
+
+    @tag :tmp_dir
+    test "both the wire action and local trigger cap an activation at stage", %{tmp_dir: root} do
+      {sd, sub} = profile_request("package")
+
+      policy = %{
+        "realtime" => %{actions: ["stage"], triggers: ["realtime"]},
+        "manual" => %{actions: ["activate"], triggers: ["manual"]}
       }
 
-      logged_lines =
-        capture_seed_result_lines(deployment,
-          find_subscription_fun: fn _ ->
-            %Subscription{
-              seed_type: "service",
-              policy: [%{actions: ["activate"]}]
-            }
-          end
-        )
+      for {trigger, action} <- [{"realtime", "activate"}, {"manual", "stage"}] do
+        lines =
+          deploy_profile(
+            %{sd | action: action, subscription_trigger: trigger},
+            sub,
+            %{sub | policy: policy},
+            root
+          )
 
-      assert Enum.any?(
-               logged_lines,
-               &(&1 =~ "staged seed-seed_svc1 (service), activation not permitted")
-             )
+        assert_received :realized_profile
+        assert Enum.any?(lines, &(&1 =~ "staged upstream"))
+        refute File.exists?(Path.join(root, "package"))
+      end
+    end
+
+    @tag :tmp_dir
+    test "unmatched triggers, confirmation and closed windows deny even realization", %{
+      tmp_dir: root
+    } do
+      {sd, sub} = profile_request("package")
+
+      for rule <- [
+            %{actions: ["activate"], triggers: ["scheduled"]},
+            %{actions: ["activate"], confirm: true},
+            %{actions: ["activate"], window: %{days: [], time_start: "00:00", time_end: "23:59"}}
+          ] do
+        lines = deploy_profile(sd, sub, %{sub | policy: %{"rule" => rule}}, root)
+        assert Enum.any?(lines, &(&1 =~ "does not permit manual deployment"))
+        refute_received :realized_profile
+      end
+    end
+
+    @tag :tmp_dir
+    test "direct wire actions and mismatched local profile subscriptions fail closed", %{
+      tmp_dir: root
+    } do
+      {sd, sub} = profile_request("devshell")
+
+      for {request, registered, local} <- [
+            {%{sd | override: true}, sub, sub},
+            {%{sd | subscription_trigger: nil}, sub, sub},
+            {%{sd | action: nil}, sub, sub},
+            {%{sd | action: "restart"}, sub, sub},
+            {%{sd | subscription_sid: nil}, sub, sub},
+            {sd, nil, sub},
+            {sd, sub, nil},
+            {sd, %{sub | name: "another"}, sub},
+            {sd, sub, %{sub | seed_type: "package"}},
+            {sd, sub, %{sub | seed_name: "other-seed"}},
+            {%{sd | seed: %{sd.seed | tags: []}}, sub, sub}
+          ] do
+        lines = deploy_profile(request, registered, local, root)
+
+        assert Enum.any?(
+                 lines,
+                 &(&1 =~ "not supported" or &1 =~ "no matching local subscription")
+               )
+
+        refute_received :realized_profile
+        refute File.exists?(Path.join(root, "devshell"))
+      end
+    end
+
+    test "rejects non-output artifacts before realization" do
+      for path <- [
+            "--gc",
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-tool/bin/tool",
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-build.drv"
+          ] do
+        {sd, _} = profile_request("package", path)
+        deployment = %Deployment{sid: "dep_bad", seed_deployments: [sd]}
+
+        lines =
+          capture_seed_result_lines(deployment,
+            realize_seed_fun: fn _ -> flunk("unsafe realize") end
+          )
+
+        assert Enum.any?(lines, &(&1 =~ "Expected an exact Nix store output path"))
+      end
     end
 
     test "includes reboot decision in last seed log" do
@@ -740,6 +841,47 @@ defmodule Garden.DeployerTest do
       refute_received {:activated, _}
       refute_received {:rebooted, _}
     end
+  end
+
+  defp profile_request(type, artifact \\ "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-tool") do
+    sub = %Subscription{
+      name: "local-profile",
+      seed_name: "upstream",
+      seed_type: type,
+      sid: "sub_native",
+      rules: [%Subscription.Rule{key: "system", op: "eq", value: "x86_64-linux"}]
+    }
+
+    seed = %Seed{
+      sid: "seed_native",
+      name: sub.seed_name,
+      seed_type: type,
+      artifact: artifact,
+      tags: [%SowerClient.SeedTag{key: "system", value: "x86_64-linux"}]
+    }
+
+    {%SeedDeployment{
+       seed: seed,
+       subscription_sid: sub.sid,
+       subscription_trigger: "manual",
+       action: "activate"
+     }, sub}
+  end
+
+  defp deploy_profile(sd, registered, local, root) do
+    capture_seed_result_lines(%Deployment{sid: "dep_native", seed_deployments: [sd]},
+      realize_seed_fun: fn request ->
+        send(self(), :realized_profile)
+        {:ok, request, []}
+      end,
+      find_subscription_fun: fn _ -> registered end,
+      garden_config_fun: fn ->
+        %SowerClient.Config{
+          profiles_directory: root,
+          subscriptions: List.wrap(local)
+        }
+      end
+    )
   end
 
   defp run_reboot_deployment(action, garden_actions, subscription, opts \\ []) do

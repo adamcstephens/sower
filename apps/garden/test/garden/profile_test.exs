@@ -5,6 +5,28 @@ defmodule Garden.ProfileTest do
   alias Garden.Profile
   alias SowerClient.Orchestration.{GardenSeedGeneration, GardenSeedProfile}
 
+  @tag :tmp_dir
+  test "reports exact store targets and identifies current by generation link", %{tmp_dir: root} do
+    sub = %{name: "tools", seed_type: "package", seed_name: "toolkit"}
+    path = Path.join([root, "package", "tools", "profile"])
+    File.mkdir_p!(Path.dirname(path))
+    artifact = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-toolkit"
+    File.ln_s!(artifact, path <> "-1-link")
+    File.ln_s!(artifact, path <> "-2-link")
+    File.ln_s!("profile-2-link", path)
+
+    targets = Profile.build_profile_targets([sub, %{sub | name: "../escape"}], root)
+    report = Profile.collect_profiles(targets)
+    assert [profile] = report.profiles
+    assert profile.profile_path == path
+    assert profile.tags == %{"seed_name" => "toolkit", "seed_type" => "package"}
+
+    assert [{1, false, ^artifact}, {2, true, ^artifact}] =
+             profile.generations
+             |> Enum.map(&{&1.generation_number, &1.is_current, &1.path})
+             |> Enum.sort()
+  end
+
   describe "do_collect_profile/2" do
     test "collects profile with generations from module state" do
       profile_path = "/nix/var/nix/profiles/system"

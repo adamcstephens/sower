@@ -9,7 +9,13 @@ let
   json = pkgs.formats.json { };
   jsonType = json.type;
 
-  jsonConfig = json.generate "sower-client.json" cfg.settings;
+  subscriptions = import ../garden-subscriptions.nix { inherit lib pkgs; };
+  jsonConfig = json.generate "sower-client.json" (
+    cfg.settings
+    // {
+      profiles_directory = "${config.xdg.stateHome}/nix/profiles/sower";
+    }
+  );
 
   stateDir = "${config.xdg.stateHome}/sower-garden";
 
@@ -52,7 +58,7 @@ in
         type = lib.types.submodule {
           freeformType = jsonType;
 
-          options = { };
+          options.subscriptions = subscriptions.option;
         };
         description = "Sower garden configuration file";
         default = { };
@@ -78,7 +84,9 @@ in
       {
         home.packages = [ cfg.package ];
 
-        xdg.configFile."sower/client.json".source = lib.mkIf (cfg.settings != { }) jsonConfig;
+        xdg.configFile."sower/client.json".source = lib.mkIf (
+          cfg.settings != { subscriptions = { }; }
+        ) jsonConfig;
       }
 
       (lib.mkIf pkgs.stdenv.hostPlatform.isLinux {

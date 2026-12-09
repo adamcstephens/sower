@@ -5,6 +5,7 @@
   e2fsprogs,
   getent,
   lib,
+  nix,
   version,
   tzdata,
   stockImage ? null,
@@ -59,11 +60,13 @@ beamPackages.mixRelease {
   nativeCheckInputs = [
     e2fsprogs
     getent
+    nix
   ];
   checkPhase = ''
     runHook preCheck
 
     export MIX_ENV=test
+    export NIX_REMOTE="local?root=$TMPDIR/garden-test-store"
     ln -sv $PWD/_build/prod _build/test
 
     for app in vm_manager garden; do

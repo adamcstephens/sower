@@ -30,6 +30,8 @@ let
   # Public test-only key: retain signature verification during garden downloads.
   cachePublicKey = "sower-e2e-cache:SqIMhQSUh14wpAZMTgOGBX5hd9233ZAF9TXSBYlRQdk=";
   cacheSecretKey = pkgs.writeText "sower-e2e-cache-secret" "sower-e2e-cache:H5DCkmI4YSh4uZ0vZS9dG0or5AYtvHgzmNsg5mzHmshKogyFBJSHXjCkBkxOA4YFfmF33bfdkAX1NdIFiVFB2Q==";
+
+  profileRoot = "/nix/var/nix/profiles/sower";
 in
 testers.runNixOSTest {
   name = "sower";
@@ -41,6 +43,22 @@ testers.runNixOSTest {
         pkgs,
         ...
       }:
+      let
+        profileSubscription = seed_type: seed_name: action: {
+          inherit seed_type seed_name;
+          rules = [
+            {
+              key = "system";
+              value = system;
+              op = "eq";
+            }
+          ];
+          policy.manual = {
+            actions = [ action ];
+            triggers = [ "manual" ];
+          };
+        };
+      in
       {
         imports = [
           ../nixos/module.nix
@@ -96,6 +114,8 @@ testers.runNixOSTest {
                     seed_name = "server";
                     seed_type = "nixos";
                   };
+                  installed-package = profileSubscription "package" "fixture-package" "activate";
+                  installed-devshell = profileSubscription "devshell" "fixture-devshell" "activate";
                 };
               };
             };
@@ -678,6 +698,54 @@ testers.runNixOSTest {
           server.succeed(f"test \"$(cat {shlex.quote(nixos_target)}/sower-wrapper-e2e)\" = canonical-nixos")
           server.succeed(f"nix-store --check-validity {shlex.quote(nixos_target)}")
           server.succeed(f"test ! -e {shlex.quote(wrappers['nixos/server'])}")
+
+      with subtest("package and devshell subscriptions install exact native profile targets"):
+          trigger = "sower garden trigger --config-file /etc/sower/client.json"
+
+          server.succeed("test \"$(stat --format=%U ${profileRoot})\" = sower-garden")
+          # Generate these in the builder so no VM image can contain them.
+          fixtures = {}
+          for fixture in ("package", "devshell"):
+              directory = f"/tmp/sower-profile-fixture-{fixture}"
+              fixtures[fixture] = builder.succeed(
+                  f"mkdir {directory} && printf %s canonical-{fixture} > {directory}/marker"
+                  f" && nix-store --add {directory}"
+              ).strip()
+          fixture_args = " ".join(shlex.quote(path) for path in fixtures.values())
+          for path in fixtures.values():
+              server.fail(f"nix-store --check-validity {shlex.quote(path)}")
+          builder.succeed(
+              "nix copy --to 'file:///srv/sower-cache?secret-key=${cacheSecretKey}'"
+              f" {fixture_args}"
+          )
+
+          def deploy_fixture(fixture, seed_type):
+              builder.succeed(
+                  f"sower seed --name fixture-{fixture} --type {seed_type} submit"
+                  f" --path {shlex.quote(fixtures[fixture])} --tag system=${system}"
+              )
+              feedback = server.succeed(trigger)
+              started = re.search(
+                  rf"started fixture-{fixture} \({seed_type}\), deployment (dply_[A-Za-z0-9_-]+)",
+                  feedback,
+              )
+              assert started, feedback
+              deployment = f"/deployments/{started[1]}"
+              server.wait_until_succeeds(
+                  api("GET", deployment)
+                  + " | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)[\"state\"] != \"completed\")'",
+                  timeout=30,
+              )
+              result = json.loads(server.succeed(api("GET", deployment)))
+              assert result["result"] == "success", result
+
+          for seed_type in ("package", "devshell"):
+              deploy_fixture(seed_type, seed_type)
+              profile = f"${profileRoot}/{seed_type}/installed-{seed_type}/profile"
+              server.succeed(
+                  f"test -L {profile} && test \"$(readlink -f {profile})\""
+                  f" = {shlex.quote(fixtures[seed_type])}",
+              )
 
       def assert_lifecycle(machine, unit, user=None):
           ctl = f"systemctl --machine={user}@.host --user" if user else "systemctl"

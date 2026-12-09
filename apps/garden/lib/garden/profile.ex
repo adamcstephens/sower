@@ -1,9 +1,11 @@
 defmodule Garden.Profile do
   @moduledoc """
-  Collects Nix profile generation data for reporting to the server.
+  Derives local subscription profile paths and reports native Nix generations.
+  System and home-manager inventory retain their own active-generation semantics.
   """
 
   require Logger
+  require SowerClient.Seed
 
   alias SowerClient.Orchestration.{GardenSeedGeneration, GardenSeedProfile, GardenSeedsReport}
 
@@ -39,6 +41,8 @@ defmodule Garden.Profile do
   For nixos subscriptions: generates target with system profile path.
   For home-manager subscriptions: extracts username from rules and generates
   profile path for each unique user.
+  Package and devshell subscriptions have individual profiles under the
+  configured profiles directory, keyed by seed type and local subscription name.
 
   ## Examples
 
@@ -50,17 +54,18 @@ defmodule Garden.Profile do
       iex> Garden.Profile.build_profile_targets(subs)
       [%{type: "home-manager", path: "/home/alice/.local/state/nix/profiles/home-manager"}]
   """
-  def build_profile_targets(subscriptions) when is_list(subscriptions) do
+  def build_profile_targets(subscriptions, root \\ Garden.Config.get().profiles_directory)
+      when is_list(subscriptions) do
     subscriptions
-    |> Enum.flat_map(&subscription_to_targets/1)
+    |> Enum.flat_map(&subscription_to_targets(&1, root))
     |> Enum.uniq()
   end
 
-  defp subscription_to_targets(%{seed_type: "nixos"}) do
+  defp subscription_to_targets(%{seed_type: "nixos"}, _root) do
     [%{type: "nixos", path: "/nix/var/nix/profiles/system"}]
   end
 
-  defp subscription_to_targets(%{seed_type: "home-manager", rules: rules}) do
+  defp subscription_to_targets(%{seed_type: "home-manager", rules: rules}, _root) do
     username = extract_username_from_rules(rules)
 
     case home_manager_profile_path(username) do
@@ -78,7 +83,27 @@ defmodule Garden.Profile do
     end
   end
 
-  defp subscription_to_targets(_), do: []
+  defp subscription_to_targets(%{seed_type: type} = sub, root)
+       when type in ["package", "devshell"] do
+    case subscription_path(sub, root) do
+      {:ok, path} ->
+        [%{type: type, path: path, tags: %{"seed_type" => type, "seed_name" => sub.seed_name}}]
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  defp subscription_to_targets(_, _root), do: []
+
+  def subscription_path(%{seed_type: type, name: name}, root)
+      when SowerClient.Seed.profile_type?(type) do
+    if SowerClient.Config.profile_name?(name) do
+      {:ok, Path.join([root, type, name, "profile"])}
+    else
+      {:error, :invalid_subscription_name}
+    end
+  end
 
   defp extract_username_from_rules(rules) when is_list(rules) do
     case Enum.find(rules, &(&1.key == "username")) do
@@ -213,9 +238,56 @@ defmodule Garden.Profile do
     collect_profile(Nix.HomeManager, path)
   end
 
+  defp collect_target(%{type: type, path: path, tags: tags})
+       when SowerClient.Seed.profile_type?(type) do
+    with {:ok, current} <- File.read_link(path),
+         {:ok, files} <- File.ls(Path.dirname(path)),
+         {:ok, generations} <- collect_generations(files, path, current) do
+      {:ok, GardenSeedProfile.cast!(%{profile_path: path, tags: tags, generations: generations})}
+    else
+      {:error, :enoent} ->
+        {:error, :profile_not_found}
+
+      {:error, reason} ->
+        Logger.warning(
+          msg: "Cannot read subscription profile",
+          path: path,
+          reason: inspect(reason)
+        )
+
+        {:error, reason}
+    end
+  end
+
   defp collect_target(target) do
     Logger.warning(msg: "Unknown profile target type", target: target)
     {:error, :unknown_target_type}
+  end
+
+  defp collect_generations(files, path, current) do
+    for file <- files, Regex.match?(~r/\Aprofile-[0-9]+-link\z/, file), reduce: {:ok, []} do
+      {:ok, acc} ->
+        link = Path.join(Path.dirname(path), file)
+
+        with {:ok, artifact} <- File.read_link(link),
+             {:ok, stat} <- File.lstat(link, time: :posix) do
+          generation =
+            GardenSeedGeneration.cast!(%{
+              path: artifact,
+              link: link,
+              created: stat.mtime |> DateTime.from_unix!() |> DateTime.to_iso8601(),
+              generation_number: extract_generation_number(link),
+              is_current: Path.expand(current, Path.dirname(path)) == link
+            })
+
+          {:ok, [generation | acc]}
+        else
+          {:error, _} = error -> error
+        end
+
+      error ->
+        error
+    end
   end
 
   def collect_profile(module, profile_path) do

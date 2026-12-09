@@ -3,7 +3,7 @@ defmodule Garden.Socket.CapabilityTest do
 
   import Slipstream.Signatures, only: [command: 1]
 
-  test "advertises direct override when joining its private channel" do
+  test "advertises the supported profile types when joining its private channel" do
     storage = Garden.Storage.read()
     on_exit(fn -> Garden.Storage.write(storage) end)
 
@@ -18,6 +18,9 @@ defmodule Garden.Socket.CapabilityTest do
                       payload: payload
                     })
 
-    assert payload == %{direct_override: true}
+    assert payload == %{
+             direct_override: true,
+             subscription_profile_types: ["package", "devshell"]
+           }
   end
 end

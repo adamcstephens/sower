@@ -213,7 +213,11 @@ defmodule Garden.Socket do
 
   @impl Slipstream
   def handle_cast(:report_seeds, socket) do
-    subscriptions = Map.get(Storage.read(), :subscriptions, [])
+    subscriptions =
+      Lifecycle.subscriptions_for_server(
+        Map.get(Storage.read(), :subscriptions, []),
+        Map.get(socket.assigns, :subscription_profile_types, [])
+      )
 
     case Lifecycle.build_seed_report(subscriptions) do
       :no_profiles ->
@@ -607,7 +611,10 @@ defmodule Garden.Socket do
       |> assign(:conn_sid, conn_sid)
       |> assign(:garden_sid, garden_sid)
       |> maybe_schedule_existing_reauth(storage.oauth_credentials)
-      |> join("garden:#{garden_sid}", %{direct_override: true})
+      |> join("garden:#{garden_sid}", %{
+        direct_override: true,
+        subscription_profile_types: SowerClient.Seed.subscription_profile_types()
+      })
 
     {:ok, socket}
   end

@@ -1,4 +1,11 @@
 defmodule Garden.Seed do
+  @moduledoc """
+  Activates NixOS and home-manager seeds via the activator. Package and devshell
+  subscriptions use native Nix generations owned by the garden.
+  """
+
+  alias Garden.Profile
+  alias SowerClient.Orchestration.Subscription
   alias SowerClient.{Activator, Seed}
 
   require Logger
@@ -13,6 +20,62 @@ defmodule Garden.Seed do
 
   def activate(%Seed{seed_type: "nixos"} = seed, mode, on_output) do
     run_activation("nixos", seed.artifact, [mode: mode], on_output)
+  end
+
+  def profile_artifact?(path) when is_binary(path) do
+    Regex.match?(~r/\A\/nix\/store\/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]+\z/, path) and
+      not String.ends_with?(path, ".drv")
+  end
+
+  def profile_artifact?(_), do: false
+
+  def activate_profile(
+        %Seed{} = seed,
+        %Subscription{} = subscription,
+        %SowerClient.Config{} = config,
+        on_output
+      )
+      when seed.seed_type in ["package", "devshell"] do
+    with true <- profile_artifact?(seed.artifact),
+         {:ok, profile} <- Profile.subscription_path(subscription, config.profiles_directory) do
+      if Application.get_env(:garden, :enable_activation, true) do
+        :global.trans(
+          {{__MODULE__, profile}, self()},
+          fn ->
+            switch_profile(profile, seed, on_output)
+          end,
+          [node()]
+        )
+      else
+        {:ok, ["noop"]}
+      end
+    else
+      false -> {:error, :invalid_store_path}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp switch_profile(profile, %Seed{} = seed, on_output) do
+    case File.mkdir_p(Path.dirname(profile)) do
+      :ok ->
+        run_command("nix-env", ["--profile", profile, "--set", seed.artifact], on_output)
+
+      {:error, reason} ->
+        {:error, :mkdir, ["Cannot create profile directory: #{:file.format_error(reason)}"]}
+    end
+  end
+
+  defp run_command(executable, args, on_output) do
+    {output, code} = System.cmd(executable, args, stderr_to_stdout: true)
+    lines = String.split(output, "\n", trim: true)
+    Enum.each(lines, on_output)
+
+    case code do
+      0 -> {:ok, lines}
+      _ -> {:error, code, ["#{executable} exited with status #{code}" | lines]}
+    end
+  rescue
+    e in ErlangError -> {:error, :exec, ["Cannot run #{executable}: #{Exception.message(e)}"]}
   end
 
   defp run_activation(type, path, opts, output_fun) do

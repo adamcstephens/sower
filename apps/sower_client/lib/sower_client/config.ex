@@ -3,6 +3,7 @@ defmodule SowerClient.Config do
   Shared configuration for Sower tools (garden, CLI).
 
   Supports `_file` suffix for reading secrets from files.
+  Profile subscriptions require an explicit system equality rule.
 
   Default config location: `~/.config/sower/client.json` or `/etc/sower/client.json`
   """
@@ -13,7 +14,7 @@ defmodule SowerClient.Config do
   require OpenApiSpex
 
   @config_file_env "SOWER_CONFIG_FILE"
-  @path_setting_keys ["state_directory", "admin_socket", "activator_socket"]
+  @path_setting_keys ["state_directory", "profiles_directory", "admin_socket", "activator_socket"]
   @env_var_pattern ~r/\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})/
 
   OpenApiSpex.schema(%{
@@ -60,6 +61,7 @@ defmodule SowerClient.Config do
         type: :string,
         description: "Directory where state files are written (garden-only)"
       },
+      profiles_directory: %Schema{type: :string, description: "Local native profile root"},
       policy: %Schema{
         type: :object,
         additionalProperties: SowerClient.Orchestration.Subscription.Policy,
@@ -115,14 +117,14 @@ defmodule SowerClient.Config do
         end)
       end
     end)
-    |> preprocess_subscriptions()
     |> Map.merge(config_overrides)
+    |> preprocess_subscriptions()
     |> override_with_env()
     |> parse_file_values()
     |> OpenApiSpex.cast_value(spec.components.schemas["Config"], spec)
     |> case do
       {:ok, cfg} ->
-        cfg
+        validate_profile_subscriptions!(cfg)
 
       {:error, errors} ->
         Logger.error(msg: "Failed to read configuration", errors: errors)
@@ -132,9 +134,16 @@ defmodule SowerClient.Config do
   end
 
   def defaults() do
+    system? = System.get_env("USER") in ["root", "sower-garden"]
+
     %{
       "name" => default_client_name(),
       "state_directory" => default_state_dir(),
+      "profiles_directory" =>
+        if(system?,
+          do: "/nix/var/nix/profiles/sower",
+          else: xdg_path_file(:state, "nix/profiles/sower", nil)
+        ),
       "admin_socket" => default_admin_socket(),
       "vm_capacity" => %{},
       "default" => "/var/lib/sower-garden"
@@ -398,22 +407,58 @@ defmodule SowerClient.Config do
     end
   end
 
-  # parse subscriptions and rules
   defp preprocess_subscriptions(%{"subscriptions" => subscriptions} = config)
        when is_map(subscriptions) do
-    normalized_subscriptions =
-      subscriptions
-      |> Enum.map(fn {name, sub} ->
-        sub
-        |> Map.put("name", name)
-        |> parse_subscription_rules()
-        |> fill_default_subscription_name()
-      end)
+    normalized = Enum.map(subscriptions, fn {name, sub} -> Map.put(sub, "name", name) end)
+    preprocess_subscriptions(%{config | "subscriptions" => normalized})
+  end
 
-    Map.put(config, "subscriptions", normalized_subscriptions)
+  defp preprocess_subscriptions(%{"subscriptions" => subscriptions} = config)
+       when is_list(subscriptions) do
+    normalized =
+      Enum.map(
+        subscriptions,
+        &(&1 |> parse_subscription_rules() |> fill_default_subscription_name())
+      )
+
+    %{config | "subscriptions" => normalized}
   end
 
   defp preprocess_subscriptions(config), do: config
+
+  @doc "Whether a subscription name is safe to use as a profile directory component."
+  def profile_name?(name) do
+    is_binary(name) && Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_.@+-]*\z/, name)
+  end
+
+  defp validate_profile_subscriptions!(%__MODULE__{} = config) do
+    profiles =
+      Enum.filter(
+        config.subscriptions,
+        &(&1.seed_type in SowerClient.Seed.subscription_profile_types())
+      )
+
+    Enum.reduce(profiles, {MapSet.new(), MapSet.new()}, fn sub, {identities, paths} ->
+      identity = {sub.seed_type, sub.seed_name}
+      path = {sub.seed_type, sub.name}
+
+      unless profile_name?(sub.name) do
+        raise ArgumentError, "invalid profile subscription name: #{inspect(sub.name)}"
+      end
+
+      unless Enum.any?(sub.rules, &(&1.key == "system" && &1.op == "eq" && &1.value != "")) do
+        raise ArgumentError, "#{sub.name}: profile subscription requires an explicit system rule"
+      end
+
+      if MapSet.member?(identities, identity) or MapSet.member?(paths, path) do
+        raise ArgumentError, "duplicate #{sub.seed_type} profile subscription: #{sub.name}"
+      end
+
+      {MapSet.put(identities, identity), MapSet.put(paths, path)}
+    end)
+
+    config
+  end
 
   defp parse_subscription_rules(%{"rules" => rules} = sub) when is_list(rules) do
     normalized_rules =
