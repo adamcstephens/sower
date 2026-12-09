@@ -58,6 +58,13 @@ testers.runNixOSTest {
             triggers = [ "manual" ];
           };
         };
+        restartUnits = [
+          "sower-profile-fixture@running.service"
+          "sower-profile-fixture@stopped.service"
+        ];
+        recordReload = pkgs.writeShellScript "record-profile-fixture-reload" ''
+          ${pkgs.lib.getExe' pkgs.coreutils "cat"} ${profileRoot}/service/installed-service/profile/marker > "/run/sower-profile-fixture-$1/reloaded"
+        '';
       in
       {
         imports = [
@@ -116,12 +123,25 @@ testers.runNixOSTest {
                   };
                   installed-package = profileSubscription "package" "fixture-package" "activate";
                   installed-devshell = profileSubscription "devshell" "fixture-devshell" "activate";
+                  installed-service = profileSubscription "service" "fixture-service" "activate" // {
+                    restart_units = restartUnits;
+                  };
+                  staged-service = profileSubscription "service" "fixture-staged" "stage" // {
+                    restart_units = restartUnits;
+                  };
                 };
               };
             };
           };
           # if garden fails to start, fail immediately
           systemd.services.sower-garden.serviceConfig.Restart = "no";
+          systemd.services."sower-profile-fixture@" = {
+            serviceConfig = {
+              ExecStart = "${pkgs.lib.getExe' pkgs.coreutils "sleep"} infinity";
+              ExecReload = "${recordReload} %i";
+              RuntimeDirectory = "sower-profile-fixture-%i";
+            };
+          };
 
           services.sower.server = {
             enable = true;
@@ -699,13 +719,20 @@ testers.runNixOSTest {
           server.succeed(f"nix-store --check-validity {shlex.quote(nixos_target)}")
           server.succeed(f"test ! -e {shlex.quote(wrappers['nixos/server'])}")
 
-      with subtest("package and devshell subscriptions install exact native profile targets"):
+      with subtest("native seed subscriptions stage or install exact profile targets"):
           trigger = "sower garden trigger --config-file /etc/sower/client.json"
+          service = "sower-profile-fixture@running.service"
+          stopped_service = "sower-profile-fixture@stopped.service"
+          reloaded = "/run/sower-profile-fixture-running/reloaded"
+          main_pid = f"systemctl show --property=MainPID --value {service}"
 
           server.succeed("test \"$(stat --format=%U ${profileRoot})\" = sower-garden")
+          server.systemctl(f"start {service}")
+          server.wait_for_unit(service)
+          pid = server.succeed(main_pid).strip()
           # Generate these in the builder so no VM image can contain them.
           fixtures = {}
-          for fixture in ("package", "devshell"):
+          for fixture in ("package", "devshell", "service", "staged"):
               directory = f"/tmp/sower-profile-fixture-{fixture}"
               fixtures[fixture] = builder.succeed(
                   f"mkdir {directory} && printf %s canonical-{fixture} > {directory}/marker"
@@ -739,13 +766,25 @@ testers.runNixOSTest {
               result = json.loads(server.succeed(api("GET", deployment)))
               assert result["result"] == "success", result
 
-          for seed_type in ("package", "devshell"):
+          deploy_fixture("staged", "service")
+          server.succeed(f"nix-store --check-validity {shlex.quote(fixtures['staged'])}")
+          staged_profile = "${profileRoot}/service/staged-service/profile"
+          server.succeed(f"test ! -e {staged_profile} && test ! -L {staged_profile}")
+          server.succeed(f"test ! -e {reloaded}")
+
+          for seed_type in ("package", "devshell", "service"):
               deploy_fixture(seed_type, seed_type)
               profile = f"${profileRoot}/{seed_type}/installed-{seed_type}/profile"
               server.succeed(
                   f"test -L {profile} && test \"$(readlink -f {profile})\""
                   f" = {shlex.quote(fixtures[seed_type])}",
               )
+              if seed_type != "service":
+                  server.succeed(f"test ! -e {reloaded}")
+
+          server.succeed(f"test \"$(cat {reloaded})\" = canonical-service")
+          assert server.succeed(main_pid).strip() == pid, "reload restarted the running unit"
+          server.succeed(f"test \"$(systemctl is-active {stopped_service})\" = inactive")
 
       def assert_lifecycle(machine, unit, user=None):
           ctl = f"systemctl --machine={user}@.host --user" if user else "systemctl"

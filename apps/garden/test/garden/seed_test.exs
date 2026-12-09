@@ -1,5 +1,5 @@
 defmodule Garden.SeedTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
 
@@ -120,6 +120,80 @@ defmodule Garden.SeedTest do
 
       assert {:ok, []} = Seed.activate(seed, "boot")
     end
+  end
+
+  @tag :tmp_dir
+  test "a service retries only the configured units after a successful native switch", %{
+    tmp_dir: root
+  } do
+    payload = Path.join(root, "service-binary")
+    File.write!(payload, "build one")
+    {store_path, 0} = System.cmd("nix-store", ["--add", payload])
+    artifact = String.trim(store_path)
+    seed = %ClientSeed{name: "remote-name", seed_type: "service", artifact: artifact}
+    sub = %SowerClient.Orchestration.Subscription{name: "local-name", seed_type: "service"}
+    profile = Path.join([root, "service", "local-name", "profile"])
+
+    config = %SowerClient.Config{
+      profiles_directory: root,
+      systemd_scope: "user",
+      restart_units: %{"local-name" => ["demo.service", "worker.service"]}
+    }
+
+    for {code, scope} <- [{1, "user"}, {0, "system"}] do
+      cmd = fn
+        "nix-env", args, opts ->
+          System.cmd("nix-env", args, opts)
+
+        "systemctl", args, _opts ->
+          expected = if scope == "user", do: ["--user"], else: []
+          unit = List.last(args)
+          assert unit in ["demo.service", "worker.service"]
+          assert args == expected ++ ["try-reload-or-restart", "--", unit]
+          assert File.read_link!(profile) == "profile-1-link"
+          assert File.read_link!(profile <> "-1-link") == artifact
+          send(self(), {:service_action, unit})
+          {"systemd result for #{unit}", if(unit == "demo.service", do: code, else: 0)}
+      end
+
+      result =
+        Seed.activate_profile(seed, sub, %{config | systemd_scope: scope}, fn _ -> :ok end, cmd)
+
+      assert_received {:service_action, "demo.service"}
+      assert_received {:service_action, "worker.service"}
+      refute_received {:service_action, _}
+
+      if code == 0 do
+        assert {:ok, ["systemd result for demo.service", "systemd result for worker.service"]} =
+                 result
+      else
+        assert {:error, 1, lines} = result
+        assert Enum.any?(lines, &(&1 =~ "reload/restart failed for demo.service"))
+        assert "systemd result for worker.service" in lines
+      end
+    end
+  end
+
+  @tag :tmp_dir
+  test "a failed profile switch never requests a service action", %{tmp_dir: root} do
+    seed = %ClientSeed{
+      seed_type: "service",
+      artifact: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-svc"
+    }
+
+    sub = %SowerClient.Orchestration.Subscription{name: "svc", seed_type: "service"}
+
+    config = %SowerClient.Config{
+      profiles_directory: root,
+      restart_units: %{"svc" => ["svc.service"]}
+    }
+
+    assert {:error, 1, lines} =
+             Seed.activate_profile(seed, sub, config, fn _ -> :ok end, fn "nix-env", _, _ ->
+               {"switch failed\n", 1}
+             end)
+
+    assert "switch failed" in lines
   end
 
   # Helper functions for mock server

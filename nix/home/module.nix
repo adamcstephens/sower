@@ -14,6 +14,7 @@ let
     cfg.settings
     // {
       profiles_directory = "${config.xdg.stateHome}/nix/profiles/sower";
+      systemd_scope = "user";
     }
   );
 

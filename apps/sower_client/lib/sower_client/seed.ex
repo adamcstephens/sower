@@ -56,7 +56,7 @@ defmodule SowerClient.Seed do
   defguard is_seed_type?(s) when s in @seed_types
   defguard profile_type?(s) when s in @profile_types
 
-  def subscription_profile_types, do: ["package", "devshell"]
+  def subscription_profile_types, do: @profile_types
 
   def negotiated_profile_types(peer_types) when is_list(peer_types),
     do: Enum.filter(subscription_profile_types(), &(&1 in peer_types))

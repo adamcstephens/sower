@@ -350,14 +350,18 @@ defmodule SowerClient.ConfigTest do
       assert config.policy["direct_push"].triggers == ["direct"]
     end
 
-    test "accepts one profile per seed type and name" do
+    test "keeps restart units local and accepts one profile per seed type and name" do
       config =
         load_subscriptions(%{
+          "worker" =>
+            Map.put(profile_subscription("service"), "restart_units", ["worker@blue.service"]),
           "tools" => profile_subscription("package"),
           "shell" => profile_subscription("devshell")
         })
 
-      assert Enum.sort(Enum.map(config.subscriptions, & &1.seed_type)) == ["devshell", "package"]
+      assert config.restart_units == %{"worker" => ["worker@blue.service"]}
+      refute Jason.encode!(config.subscriptions) =~ "restart_units"
+      refute Jason.encode!(config.subscriptions) =~ "worker@blue.service"
     end
 
     test "rejects ambiguous or unsafe profile subscriptions" do
@@ -366,7 +370,10 @@ defmodule SowerClient.ConfigTest do
       for {subscriptions, message} <- [
             {%{"a" => sub, "b" => sub}, ~r/duplicate.*package/},
             {%{"../escape" => sub}, ~r/invalid profile subscription name/},
-            {%{"a" => Map.put(sub, "rules", [])}, ~r/system/}
+            {%{"a" => Map.put(sub, "rules", [])}, ~r/system/},
+            {%{"a" => Map.put(sub, "restart_units", [])}, ~r/only service/},
+            {%{"a" => Map.put(profile_subscription("service"), "restart_units", ["*.service"])},
+             ~r/literal systemd/}
           ] do
         assert_raise ArgumentError, message, fn -> load_subscriptions(subscriptions) end
       end
@@ -376,11 +383,13 @@ defmodule SowerClient.ConfigTest do
       with_env(%{"USER" => "sower-garden"}, fn ->
         config = Config.load(skip_config_file: true)
         assert config.profiles_directory == "/nix/var/nix/profiles/sower"
+        assert config.systemd_scope == "system"
       end)
 
       with_env(%{"USER" => "alice", "XDG_STATE_HOME" => "/alice/state"}, fn ->
         config = Config.load(skip_config_file: true)
         assert config.profiles_directory == "/alice/state/nix/profiles/sower"
+        assert config.systemd_scope == "user"
       end)
     end
 

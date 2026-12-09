@@ -80,7 +80,7 @@ defmodule SowerWeb.GardenChannelTest do
 
       assert {:ok, %{subscription_profile_types: ["package", "devshell"]}, _socket} =
                subscribe_and_join(socket, SowerWeb.GardenChannel, "garden:#{garden.sid}", %{
-                 "subscription_profile_types" => ["package", "devshell", "service"]
+                 "subscription_profile_types" => ["package", "devshell", "unknown"]
                })
     end
 
@@ -243,6 +243,36 @@ defmodule SowerWeb.GardenChannelTest do
 
       assert_no_dispatch()
     end
+  end
+
+  test "service dispatch requires service support on every live garden connection" do
+    user = user_fixture()
+    Sower.Repo.put_org_id(user.org_id)
+    %{garden: garden, boruta_token: token} = create_garden_with_oauth()
+    SowerWeb.Endpoint.subscribe("garden:presence")
+    seed = seed_fixture(%{seed_type: "service"})
+
+    sub =
+      subscription_fixture(%{garden_id: garden.id, seed_name: seed.name, seed_type: "service"})
+
+    partial =
+      join_private(garden, token, %{"subscription_profile_types" => ["package", "devshell"]})
+
+    assert {:error, :garden_upgrade_required} = Deployment.deploy_subscription(sub)
+
+    join_private(garden, token, %{
+      "subscription_profile_types" => ["package", "devshell", "service"]
+    })
+
+    assert {:error, :garden_upgrade_required} = Deployment.deploy_subscription(sub)
+    assert_no_dispatch()
+
+    Process.unlink(partial.channel_pid)
+    close(partial)
+    assert_receive %Phoenix.Socket.Broadcast{event: "presence_diff", payload: %{leaves: _}}, 1_000
+
+    assert {:ok, _, _} = Deployment.deploy_subscription(sub)
+    assert_push "deployment", %{seed_deployments: [%{seed: %{seed_type: "service"}}]}
   end
 
   test "profile dispatch, retry and replay retain the matched subscription's trigger and action ceiling" do

@@ -375,9 +375,6 @@ defmodule Garden.Deployer do
     trigger = sd.subscription_trigger
 
     cond do
-      sd.seed.seed_type not in SowerClient.Seed.subscription_profile_types() ->
-        {:error, :unsupported_profile_request}
-
       not Garden.Seed.profile_artifact?(sd.seed.artifact) ->
         {:error, :invalid_store_path}
 

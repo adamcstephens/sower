@@ -41,7 +41,7 @@ defmodule Garden.Profile do
   For nixos subscriptions: generates target with system profile path.
   For home-manager subscriptions: extracts username from rules and generates
   profile path for each unique user.
-  Package and devshell subscriptions have individual profiles under the
+  Package, devshell and service subscriptions have individual profiles under the
   configured profiles directory, keyed by seed type and local subscription name.
 
   ## Examples
@@ -84,7 +84,7 @@ defmodule Garden.Profile do
   end
 
   defp subscription_to_targets(%{seed_type: type} = sub, root)
-       when type in ["package", "devshell"] do
+       when SowerClient.Seed.profile_type?(type) do
     case subscription_path(sub, root) do
       {:ok, path} ->
         [%{type: type, path: path, tags: %{"seed_type" => type, "seed_name" => sub.seed_name}}]

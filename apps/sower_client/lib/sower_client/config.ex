@@ -3,7 +3,8 @@ defmodule SowerClient.Config do
   Shared configuration for Sower tools (garden, CLI).
 
   Supports `_file` suffix for reading secrets from files.
-  Profile subscriptions require an explicit system equality rule.
+  Profile subscriptions require an explicit system equality rule. Service restart units
+  are local operator settings, indexed separately from subscriptions sent to the server.
 
   Default config location: `~/.config/sower/client.json` or `/etc/sower/client.json`
   """
@@ -12,6 +13,7 @@ defmodule SowerClient.Config do
   alias OpenApiSpex.Schema
   require Logger
   require OpenApiSpex
+  require SowerClient.Seed
 
   @config_file_env "SOWER_CONFIG_FILE"
   @path_setting_keys ["state_directory", "profiles_directory", "admin_socket", "activator_socket"]
@@ -62,6 +64,14 @@ defmodule SowerClient.Config do
         description: "Directory where state files are written (garden-only)"
       },
       profiles_directory: %Schema{type: :string, description: "Local native profile root"},
+      systemd_scope: %Schema{type: :string, enum: ["system", "user"]},
+      restart_units: %Schema{
+        type: :object,
+        readOnly: true,
+        default: %{},
+        additionalProperties: %Schema{type: :array, items: %Schema{type: :string}},
+        description: "Local restart units indexed by subscription name"
+      },
       policy: %Schema{
         type: :object,
         additionalProperties: SowerClient.Orchestration.Subscription.Policy,
@@ -144,6 +154,7 @@ defmodule SowerClient.Config do
           do: "/nix/var/nix/profiles/sower",
           else: xdg_path_file(:state, "nix/profiles/sower", nil)
         ),
+      "systemd_scope" => if(system?, do: "system", else: "user"),
       "admin_socket" => default_admin_socket(),
       "vm_capacity" => %{},
       "default" => "/var/lib/sower-garden"
@@ -415,16 +426,36 @@ defmodule SowerClient.Config do
 
   defp preprocess_subscriptions(%{"subscriptions" => subscriptions} = config)
        when is_list(subscriptions) do
-    normalized =
-      Enum.map(
-        subscriptions,
-        &(&1 |> parse_subscription_rules() |> fill_default_subscription_name())
-      )
+    {subscriptions, units} =
+      Enum.map_reduce(subscriptions, %{}, fn sub, units ->
+        sub = sub |> parse_subscription_rules() |> fill_default_subscription_name()
 
-    %{config | "subscriptions" => normalized}
+        case Map.pop(sub, "restart_units", :absent) do
+          {:absent, sub} ->
+            {sub, units}
+
+          {values, %{"seed_type" => "service", "name" => name} = sub} ->
+            unless is_list(values) && Enum.all?(values, &literal_unit?/1) do
+              raise ArgumentError, "#{name}: restart_units must list literal systemd unit names"
+            end
+
+            {sub, Map.put(units, name, values)}
+
+          _ ->
+            raise ArgumentError, "only service subscriptions may specify restart_units"
+        end
+      end)
+
+    config |> Map.put("subscriptions", subscriptions) |> Map.put("restart_units", units)
   end
 
-  defp preprocess_subscriptions(config), do: config
+  defp preprocess_subscriptions(config), do: Map.delete(config, "restart_units")
+
+  defp literal_unit?(name) when is_binary(name) do
+    Regex.match?(~r/\A[A-Za-z0-9_:][A-Za-z0-9_.:@-]*\.[A-Za-z]+\z/, name)
+  end
+
+  defp literal_unit?(_), do: false
 
   @doc "Whether a subscription name is safe to use as a profile directory component."
   def profile_name?(name) do
@@ -432,11 +463,7 @@ defmodule SowerClient.Config do
   end
 
   defp validate_profile_subscriptions!(%__MODULE__{} = config) do
-    profiles =
-      Enum.filter(
-        config.subscriptions,
-        &(&1.seed_type in SowerClient.Seed.subscription_profile_types())
-      )
+    profiles = Enum.filter(config.subscriptions, &SowerClient.Seed.profile_type?(&1.seed_type))
 
     Enum.reduce(profiles, {MapSet.new(), MapSet.new()}, fn sub, {identities, paths} ->
       identity = {sub.seed_type, sub.seed_name}

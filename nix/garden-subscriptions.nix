@@ -14,6 +14,7 @@ let
       builtins.elem (sub.seed_type or null) [
         "package"
         "devshell"
+        "service"
       ]
     ) (normalize subscriptions);
   system = pkgs.stdenv.hostPlatform.system;
@@ -31,6 +32,17 @@ let
     sub:
     builtins.match "[A-Za-z0-9][A-Za-z0-9_.@+-]*" sub.name != null
     && lib.any localSystem (sub.rules or [ ]);
+  literalUnit =
+    unit:
+    builtins.isString unit && builtins.match "[A-Za-z0-9_:][A-Za-z0-9_.:@-]*\\.[A-Za-z]+" unit != null;
+  validRestarts =
+    sub:
+    !(sub ? restart_units)
+    || (
+      sub.seed_type or null == "service"
+      && builtins.isList sub.restart_units
+      && lib.all literalUnit sub.restart_units
+    );
 in
 {
   inherit profiles;
@@ -38,14 +50,19 @@ in
     type = lib.types.either (lib.types.attrsOf json) (lib.types.listOf json);
     default = { };
     description = ''
-      Garden subscriptions keyed by name. Package and devshell subscriptions
+      Garden subscriptions keyed by name. Package, devshell and service subscriptions
       require an explicit system equality rule matching ${pkgs.stdenv.hostPlatform.system}.
+      Service subscriptions may set restart_units to exact names of existing local
+      systemd units to try-reload-or-restart after installation.
     '';
     apply =
       subscriptions:
       assert lib.assertMsg (lib.all validProfile (
         profiles subscriptions
       )) "Profile subscriptions need a safe name and the rule ${hostRule}";
+      assert lib.assertMsg (lib.all validRestarts (
+        normalize subscriptions
+      )) "Only service subscriptions may set restart_units, a list of literal systemd unit names";
       subscriptions;
   };
 }

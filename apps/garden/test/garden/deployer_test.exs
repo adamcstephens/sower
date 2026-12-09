@@ -268,7 +268,7 @@ defmodule Garden.DeployerTest do
     end
 
     @tag :tmp_dir
-    test "authorized subscriptions retain native generations", %{
+    test "authorized subscriptions retain native generations without service units", %{
       tmp_dir: root
     } do
       payload = Path.join(root, "tool")
@@ -280,7 +280,7 @@ defmodule Garden.DeployerTest do
           String.trim(output)
         end
 
-      for type <- ["package", "devshell"] do
+      for type <- ["package", "devshell", "service"] do
         for {artifact, generation} <- Enum.with_index(artifacts, 1) do
           {sd, sub} = profile_request(type, artifact)
           lines = deploy_profile(sd, sub, sub, root)
@@ -291,13 +291,6 @@ defmodule Garden.DeployerTest do
           assert File.read_link!(profile <> "-#{generation}-link") == artifact
         end
       end
-    end
-
-    @tag :tmp_dir
-    test "service installs are rejected before realization", %{tmp_dir: root} do
-      {sd, sub} = profile_request("service")
-      assert Enum.any?(deploy_profile(sd, sub, sub, root), &(&1 =~ "not supported"))
-      refute_received :realized_profile
     end
 
     @tag :tmp_dir
@@ -345,7 +338,7 @@ defmodule Garden.DeployerTest do
     test "direct wire actions and mismatched local profile subscriptions fail closed", %{
       tmp_dir: root
     } do
-      {sd, sub} = profile_request("devshell")
+      {sd, sub} = profile_request("service")
 
       for {request, registered, local} <- [
             {%{sd | override: true}, sub, sub},
@@ -368,7 +361,7 @@ defmodule Garden.DeployerTest do
                )
 
         refute_received :realized_profile
-        refute File.exists?(Path.join(root, "devshell"))
+        refute File.exists?(Path.join(root, "service"))
       end
     end
 
@@ -878,7 +871,8 @@ defmodule Garden.DeployerTest do
       garden_config_fun: fn ->
         %SowerClient.Config{
           profiles_directory: root,
-          subscriptions: List.wrap(local)
+          subscriptions: List.wrap(local),
+          restart_units: %{}
         }
       end
     )

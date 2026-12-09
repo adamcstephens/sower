@@ -1,7 +1,8 @@
 defmodule Garden.Seed do
   @moduledoc """
-  Activates NixOS and home-manager seeds via the activator. Package and devshell
-  subscriptions use native Nix generations owned by the garden.
+  Activates NixOS and home-manager seeds via the activator. Subscription profiles
+  use native Nix generations owned by the garden; service unit actions come only
+  from local configuration and are retried independently of generation changes.
   """
 
   alias Garden.Profile
@@ -9,6 +10,7 @@ defmodule Garden.Seed do
   alias SowerClient.{Activator, Seed}
 
   require Logger
+  require Seed
 
   @default_socket_path "/run/sower-activator/activator.sock"
 
@@ -30,16 +32,17 @@ defmodule Garden.Seed do
         %Seed{} = seed,
         %Subscription{} = subscription,
         %SowerClient.Config{} = config,
-        on_output
+        on_output,
+        cmd \\ &System.cmd/3
       )
-      when seed.seed_type in ["package", "devshell"] do
+      when Seed.profile_type?(seed.seed_type) do
     with true <- profile_artifact?(seed.artifact),
          {:ok, profile} <- Profile.subscription_path(subscription, config.profiles_directory) do
       if Application.get_env(:garden, :enable_activation, true) do
         :global.trans(
           {{__MODULE__, profile}, self()},
           fn ->
-            switch_profile(profile, seed, on_output)
+            switch_profile(profile, seed, subscription, config, on_output, cmd)
           end,
           [node()]
         )
@@ -52,18 +55,56 @@ defmodule Garden.Seed do
     end
   end
 
-  defp switch_profile(profile, %Seed{} = seed, on_output) do
-    case File.mkdir_p(Path.dirname(profile)) do
-      :ok ->
-        run_command("nix-env", ["--profile", profile, "--set", seed.artifact], on_output)
+  defp switch_profile(
+         profile,
+         %Seed{} = seed,
+         %Subscription{} = sub,
+         %SowerClient.Config{} = config,
+         on_output,
+         cmd
+       ) do
+    with :ok <- File.mkdir_p(Path.dirname(profile)),
+         {:ok, installed} <-
+           run_command("nix-env", ["--profile", profile, "--set", seed.artifact], on_output, cmd) do
+      units = Map.get(config.restart_units, sub.name, [])
 
+      if seed.seed_type == "service" and units != [] do
+        scope = if config.systemd_scope == "user", do: ["--user"], else: []
+        reload_units(units, scope, installed, on_output, cmd)
+      else
+        {:ok, installed}
+      end
+    else
       {:error, reason} ->
         {:error, :mkdir, ["Cannot create profile directory: #{:file.format_error(reason)}"]}
+
+      {:error, _, _} = error ->
+        error
     end
   end
 
-  defp run_command(executable, args, on_output) do
-    {output, code} = System.cmd(executable, args, stderr_to_stdout: true)
+  defp reload_units(units, scope, installed, on_output, cmd) do
+    # Bulk systemctl uses EnqueueUnitJobMany instead of the unit-authorized D-Bus method.
+    {outputs, failure} =
+      Enum.map_reduce(units, nil, fn unit, failure ->
+        args = scope ++ ["try-reload-or-restart", "--", unit]
+
+        case run_command("systemctl", args, on_output, cmd) do
+          {:ok, lines} ->
+            {lines, failure}
+
+          {:error, code, lines} ->
+            {["Profile installed; service reload/restart failed for #{unit}" | lines],
+             failure || code}
+        end
+      end)
+
+    lines = Enum.concat([installed | outputs])
+    if failure, do: {:error, failure, lines}, else: {:ok, lines}
+  end
+
+  defp run_command(executable, args, on_output, cmd) do
+    {output, code} = cmd.(executable, args, stderr_to_stdout: true)
     lines = String.split(output, "\n", trim: true)
     Enum.each(lines, on_output)
 

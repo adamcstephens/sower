@@ -19,6 +19,7 @@ let
       "${profilesDirectory}/${sub.seed_type}/${sub.name}"
     ]) profiles
   );
+  restartUnits = lib.unique (lib.concatMap (sub: sub.restart_units or [ ]) profiles);
 
   # The garden BEAM binds this admin socket itself (no .socket unit); the dir is
   # provided by RuntimeDirectory below.
@@ -30,6 +31,7 @@ let
     // {
       admin_socket = adminSocketPath;
       profiles_directory = profilesDirectory;
+      systemd_scope = "system";
     }
     // (lib.optionalAttrs activatorCfg.enable { activator_socket = activatorCfg.socketPath; });
 
@@ -160,6 +162,7 @@ in
 
       path = [
         config.nix.package
+        config.systemd.package
       ]
       ++ lib.optionals (!activatorCfg.enable) [
         "/run/wrappers"
@@ -171,7 +174,6 @@ in
         pkgs.iproute2
         pkgs.nftables
         pkgs.conntrack-tools
-        config.systemd.package
         pkgs.coreutils
       ];
 
@@ -337,6 +339,13 @@ in
             if (action.id == "org.freedesktop.systemd1.manage-units" &&
                 action.lookup("unit") == "sower-garden.service" &&
                 action.lookup("verb") == "restart" &&
+                subject.system_unit == "sower-garden.service") {
+              return polkit.Result.YES;
+            }
+            if (action.id == "org.freedesktop.systemd1.manage-units" &&
+                action.lookup("verb") == "reload-or-try-restart" &&
+                ${builtins.toJSON restartUnits}.indexOf(action.lookup("unit")) != -1 &&
+                subject.user == "sower-garden" &&
                 subject.system_unit == "sower-garden.service") {
               return polkit.Result.YES;
             }
