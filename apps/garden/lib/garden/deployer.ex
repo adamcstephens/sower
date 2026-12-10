@@ -118,7 +118,7 @@ defmodule Garden.Deployer do
     find_subscription_fun =
       Keyword.get(opts, :find_subscription_fun, &find_subscription/1)
 
-    activate_seed_fun = Keyword.get(opts, :activate_seed_fun, &Garden.Seed.activate/3)
+    activate_seed_fun = Keyword.get(opts, :activate_seed_fun, &Garden.Seed.activate/4)
 
     report_result = Keyword.get(opts, :report_seed_result_fun, &report_seed_result/4)
 
@@ -393,7 +393,7 @@ defmodule Garden.Deployer do
              %Subscription{} = sub <-
                Enum.find(
                  config.subscriptions,
-                 &matches_profile_subscription?(&1, registered, sd.seed)
+                 &matches_subscription?(&1, registered, sd.seed)
                ),
              {:ok, cap} <- permitted_profile_action(sd, sub, sd.action) do
           {:ok,
@@ -424,13 +424,61 @@ defmodule Garden.Deployer do
          action ->
            {:ok, action,
             fn mode, on_output ->
-              if is_function(activate, 3),
-                do: activate.(sd.seed, mode, on_output),
-                else: activate.(sd.seed, mode)
+              cond do
+                is_function(activate, 4) ->
+                  keep = subscription_retention(sd, subscription, config_fun)
+                  activate.(sd.seed, mode, on_output, keep)
+
+                is_function(activate, 3) ->
+                  activate.(sd.seed, mode, on_output)
+
+                true ->
+                  activate.(sd.seed, mode)
+              end
             end}
        end
      end}
   end
+
+  defp subscription_retention(
+         %SeedDeployment{action: nil, override: override, subscription_sid: sid} = sd,
+         %Subscription{sid: sid} = registered,
+         config_fun
+       )
+       when is_binary(sid) and override != true do
+    config = config_fun.()
+
+    if count = Map.get(config.retention, registered.name) do
+      local = Enum.find(config.subscriptions, &matches_subscription?(&1, registered, sd.seed))
+
+      cond do
+        is_nil(local) ->
+          nil
+
+        sd.subscription_trigger not in ["manual", "scheduled", "realtime", "poll_on_connect"] ->
+          Logger.warning(
+            msg: "Skipping generation retention without subscription provenance",
+            subscription: registered.name
+          )
+
+          nil
+
+        true ->
+          case Policy.evaluate(
+                 local.policy,
+                 sd.subscription_trigger,
+                 DateTime.utc_now(),
+                 local.seed_type,
+                 if(local.schedule, do: registered.timezone, else: local.timezone)
+               ) do
+            {:allow, permitted} when permitted in [:activate, :restart] -> count
+            _ -> nil
+          end
+      end
+    end
+  end
+
+  defp subscription_retention(%SeedDeployment{}, %Subscription{}, _config_fun), do: nil
 
   defp permitted_profile_action(%SeedDeployment{} = sd, %Subscription{} = sub, cap) do
     case Policy.evaluate(
@@ -445,7 +493,7 @@ defmodule Garden.Deployer do
     end
   end
 
-  defp matches_profile_subscription?(
+  defp matches_subscription?(
          %Subscription{} = local,
          %Subscription{} = registered,
          %SowerClient.Seed{} = seed

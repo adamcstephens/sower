@@ -22,6 +22,7 @@ defmodule Garden.SeedTest do
           assert request["type"] == "nixos"
           assert request["path"] == "/nix/store/xyz"
           assert request["mode"] == "switch"
+          refute Map.has_key?(request, "keep_generations")
 
           send_response(client_socket, %{id: request["id"], type: "output", data: "activating..."})
 
@@ -38,6 +39,39 @@ defmodule Garden.SeedTest do
 
       seed = %ClientSeed{name: "test", seed_type: "nixos", artifact: "/nix/store/xyz"}
       assert {:ok, ["activating..."]} = Seed.activate(seed)
+    end
+
+    test "a successful old activator warns without replaying the activation" do
+      parent = self()
+
+      {socket_path, server_pid} =
+        start_mock_server(fn request_line, client_socket ->
+          request = Jason.decode!(request_line)
+          send(parent, {:keep, request["keep_generations"]})
+          send_response(client_socket, %{id: request["id"], type: "complete", exit_code: 0})
+        end)
+
+      Application.put_env(:garden, :activator_socket, socket_path)
+
+      on_exit(fn ->
+        Application.delete_env(:garden, :activator_socket)
+        stop_mock_server(server_pid)
+        File.rm_rf!(Path.dirname(socket_path))
+      end)
+
+      seed = %ClientSeed{name: "test", seed_type: "nixos", artifact: "/nix/store/xyz"}
+
+      log =
+        capture_log(fn ->
+          assert {:ok, [warning]} =
+                   Seed.activate(seed, "boot", fn _ -> :ok end, 0x1_0000_0000_0000_0000)
+
+          assert warning =~ "did not acknowledge generation retention"
+        end)
+
+      assert log =~ "did not acknowledge"
+      assert_received {:keep, 0xFFFF_FFFF_FFFF_FFFF}
+      refute_received {:keep, _}
     end
 
     test "uses socket for home-manager without mode" do
@@ -133,10 +167,15 @@ defmodule Garden.SeedTest do
     seed = %ClientSeed{name: "remote-name", seed_type: "service", artifact: artifact}
     sub = %SowerClient.Orchestration.Subscription{name: "local-name", seed_type: "service"}
     profile = Path.join([root, "service", "local-name", "profile"])
+    File.mkdir_p!(Path.dirname(profile))
+    File.write!(payload, "previous")
+    {previous, 0} = System.cmd("nix-store", ["--add", payload])
+    {_, 0} = System.cmd("nix-env", ["--profile", profile, "--set", String.trim(previous)])
 
     config = %SowerClient.Config{
       profiles_directory: root,
       systemd_scope: "user",
+      retention: %{"local-name" => 1},
       restart_units: %{"local-name" => ["demo.service", "worker.service"]}
     }
 
@@ -150,8 +189,8 @@ defmodule Garden.SeedTest do
           unit = List.last(args)
           assert unit in ["demo.service", "worker.service"]
           assert args == expected ++ ["try-reload-or-restart", "--", unit]
-          assert File.read_link!(profile) == "profile-1-link"
-          assert File.read_link!(profile <> "-1-link") == artifact
+          assert File.read_link!(profile) == "profile-2-link"
+          assert File.read_link!(profile <> "-2-link") == artifact
           send(self(), {:service_action, unit})
           {"systemd result for #{unit}", if(unit == "demo.service", do: code, else: 0)}
       end
@@ -164,14 +203,86 @@ defmodule Garden.SeedTest do
       refute_received {:service_action, _}
 
       if code == 0 do
-        assert {:ok, ["systemd result for demo.service", "systemd result for worker.service"]} =
-                 result
+        assert {:ok, lines} = result
+        assert "systemd result for demo.service" in lines
+        assert "systemd result for worker.service" in lines
+        assert {:error, :enoent} = File.lstat(profile <> "-1-link")
       else
+        assert File.read_link!(profile <> "-1-link") == String.trim(previous)
         assert {:error, 1, lines} = result
         assert Enum.any?(lines, &(&1 =~ "reload/restart failed for demo.service"))
         assert "systemd result for worker.service" in lines
       end
     end
+  end
+
+  @tag :tmp_dir
+  test "generation enumeration and delete-command errors preserve a successful switch", %{
+    tmp_dir: root
+  } do
+    payload = Path.join(root, "payload")
+    File.write!(payload, "payload")
+    {store, 0} = System.cmd("nix-store", ["--add", payload])
+    seed = %ClientSeed{seed_type: "package", artifact: String.trim(store)}
+    sub = %SowerClient.Orchestration.Subscription{name: "local", seed_type: "package"}
+
+    config = %SowerClient.Config{
+      profiles_directory: Path.relative_to(root, File.cwd!(), force: true),
+      retention: %{"local" => 1}
+    }
+
+    {:ok, profile} = Garden.Profile.subscription_path(sub, root)
+
+    switch = fn "nix-env", args, opts ->
+      result = System.cmd("nix-env", args, opts)
+      File.write!(profile <> "-9-link", "not a generation link")
+      result
+    end
+
+    log =
+      capture_log(fn ->
+        assert {:ok, output} = Seed.activate_profile(seed, sub, config, fn _ -> :ok end, switch)
+        assert Enum.any?(output, &String.contains?(&1, "Warning: generation retention failed"))
+      end)
+
+    assert log =~ "Generation retention failed"
+    assert_selected_payload(profile, seed.artifact)
+
+    File.rm!(profile <> "-9-link")
+    File.ln_s!(seed.artifact, profile <> "-2-link")
+
+    delete_error = fn
+      "nix-env", ["--profile", ^profile, "--delete-generations" | _], _ ->
+        :erlang.error(:e2big)
+
+      executable, args, opts ->
+        System.cmd(executable, args, opts)
+    end
+
+    log =
+      capture_log(fn ->
+        assert {:ok, lines} =
+                 Seed.activate_profile(seed, sub, config, fn _ -> :ok end, delete_error)
+
+        assert Enum.any?(lines, &String.contains?(&1, "Cannot run nix-env"))
+      end)
+
+    assert log =~ "Generation retention failed"
+    assert_selected_payload(profile, seed.artifact)
+  end
+
+  defp assert_selected_payload(profile, artifact) do
+    generation = Path.expand(File.read_link!(profile), Path.dirname(profile))
+    assert File.read_link!(generation) == artifact
+
+    assert {"payload", 0} =
+             System.cmd("nix", [
+               "--extra-experimental-features",
+               "nix-command",
+               "store",
+               "cat",
+               artifact
+             ])
   end
 
   @tag :tmp_dir

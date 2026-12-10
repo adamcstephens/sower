@@ -71,11 +71,11 @@ defmodule Garden.Socket.Lifecycle do
     sid_map =
       registered
       |> Enum.map(&Subscription.cast!/1)
-      |> Map.new(&{{&1.seed_name, &1.seed_type}, &1.sid})
+      |> Map.new(&{{&1.name, &1.seed_name, &1.seed_type}, &1.sid})
 
     config_subscriptions
     |> Enum.map(fn sub ->
-      case Map.get(sid_map, {sub.seed_name, sub.seed_type}) do
+      case Map.get(sid_map, {sub.name, sub.seed_name, sub.seed_type}) do
         nil -> nil
         sid -> %{sub | sid: sid}
       end

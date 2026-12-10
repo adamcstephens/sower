@@ -46,6 +46,7 @@ testers.runNixOSTest {
       let
         profileSubscription = seed_type: seed_name: action: {
           inherit seed_type seed_name;
+          retention.keep_generations = 1;
           rules = [
             {
               key = "system";
@@ -63,7 +64,9 @@ testers.runNixOSTest {
           "sower-profile-fixture@stopped.service"
         ];
         recordReload = pkgs.writeShellScript "record-profile-fixture-reload" ''
-          ${pkgs.lib.getExe' pkgs.coreutils "cat"} ${profileRoot}/service/installed-service/profile/marker > "/run/sower-profile-fixture-$1/reloaded"
+          marker=$(${pkgs.lib.getExe' pkgs.coreutils "cat"} ${profileRoot}/service/installed-service/profile/marker)
+          test "$marker" != canonical-failed || exit 1
+          printf %s "$marker" > "/run/sower-profile-fixture-$1/reloaded"
         '';
       in
       {
@@ -120,6 +123,7 @@ testers.runNixOSTest {
                   server = {
                     seed_name = "server";
                     seed_type = "nixos";
+                    retention.keep_generations = 1;
                   };
                   installed-package = profileSubscription "package" "fixture-package" "activate";
                   installed-devshell = profileSubscription "devshell" "fixture-devshell" "activate";
@@ -202,6 +206,7 @@ testers.runNixOSTest {
                   testuser = {
                     seed_name = "testuser";
                     seed_type = "home-manager";
+                    retention.keep_generations = 1;
                     rules = [
                       {
                         key = "username";
@@ -471,6 +476,54 @@ testers.runNixOSTest {
           extract = "python3 -c 'import json,sys; print(json.load(sys.stdin)[\"" + field + "\"])'"
           return server.succeed(api(method, path, body) + " | " + extract).strip()
 
+      def set_profile(profile, target, user=None):
+          run_as = f"runuser --user {user} -- " if user else ""
+          server.succeed(f"{run_as}nix-env --profile {profile} --set {shlex.quote(target)}")
+
+      def generations(profile):
+          return dict(line.split(" ", 1) for line in server.succeed(
+              f"for link in {profile}-*-link; do "
+              'test -L "$link" || continue; '
+              'printf "%s %s\\n" "$link" "$(readlink --canonicalize-existing "$link")"; done'
+          ).splitlines())
+
+      def assert_retained(profile, selected, *protected):
+          actual = generations(profile)
+          assert sorted(actual.values()) == sorted((selected, *protected)), actual
+          assert server.succeed(f"readlink --canonicalize-existing {profile}").strip() == selected
+
+      def wait_for_deployment(feedback, name, seed_type, expected="success"):
+          started = re.search(
+              rf"started {name} \({seed_type}\), deployment (dply_[A-Za-z0-9_-]+)",
+              feedback,
+          )
+          assert started, feedback
+          wait_for_deployment_result(started[1], expected)
+
+      def wait_for_deployment_result(deployment_sid, expected="success"):
+          deployment = f"/deployments/{deployment_sid}"
+          server.wait_until_succeeds(
+              api("GET", deployment)
+              + " | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)[\"state\"] != \"completed\")'",
+              timeout=120,
+          )
+          result = json.loads(server.succeed(api("GET", deployment)))
+          assert result["result"] == expected, result
+          return result
+
+      def wait_for_polled_activation(seed_sid, journal_scope):
+          pattern = rf'Completed activation.*seed_sid: "{re.escape(seed_sid)}"'
+          event = server.wait_until_succeeds(
+              f"journalctl --no-pager {journal_scope} --grep={shlex.quote(pattern)}",
+              timeout=120,
+          )
+          deployments = set(re.findall(r'deployment_sid: "(dply_[A-Za-z0-9_-]+)"', event))
+          assert len(deployments) == 1, event
+          result = wait_for_deployment_result(deployments.pop())
+          seed, = result["seeds"]
+          assert seed["seed_sid"] == seed_sid, seed
+          assert seed["state"] == "completed" and seed["result"] == "success", seed
+
       deploy = "sower deploy --config-file /etc/sower/client.json --to server"
 
       with subtest("direct deployment of a registered seed"):
@@ -626,6 +679,20 @@ testers.runNixOSTest {
           status = server.succeed(f"sower garden status --socket {hm_socket}")
           assert "pending deployments: none" in status
 
+      with subtest("direct NixOS path deployment leaves manual generations intact"):
+          system_profile = "/nix/var/nix/profiles/system"
+          set_profile(system_profile, server_profile)
+          set_profile(system_profile, "${pkgs.coreutils}")
+          set_profile(system_profile, server_profile)
+          before = generations(system_profile)
+          assert list(before.values()).count(server_profile) >= 2, before
+          boot_link = max(
+              (link for link, target in before.items() if target == server_profile),
+              key=lambda link: int(link.rsplit("-", 2)[1]),
+          )
+          server.succeed(f"{deploy} --path {shlex.quote(server_profile)} --force")
+          assert generations(system_profile) == before
+
       with subtest("canonical wrappers are built, published, and register their targets"):
           # Stop consumers while publishing so absence cannot race a deployment.
           server.systemctl("stop sower-garden.service")
@@ -652,7 +719,7 @@ testers.runNixOSTest {
           )
 
           manifests = {}
-          seeds = {}
+          wrapper_seed_sids = {}
           for attr, wrapper in wrappers.items():
               manifest = json.loads(builder.succeed(f"cat {shlex.quote(wrapper)}/seed.json"))
               manifests[attr] = manifest
@@ -660,7 +727,7 @@ testers.runNixOSTest {
                   "GET",
                   f"/seeds/latest?name={manifest['name']}&seed_type={manifest['seed_type']}",
               )))
-              seeds[attr] = seed
+              wrapper_seed_sids[attr] = seed["sid"]
               assert seed["artifact"] == manifest["artifact"]
               assert seed["artifact"] != wrapper, "registered the wrapper instead of its target"
               tags = {(tag["key"], tag["value"]) for tag in seed["tags"]}
@@ -685,12 +752,16 @@ testers.runNixOSTest {
           home_target = manifests["home/testuser"]["artifact"]
           server.succeed(f"test ! -e {shlex.quote(home_target)}")
           server.fail(f"nix-store --check-validity {shlex.quote(home_target)}")
+          hm_profile = "/home/testuser/.local/state/nix/profiles/home-manager"
+          set_profile(hm_profile, hm_generation, "testuser")
+          set_profile(hm_profile, "${pkgs.coreutils}", "testuser")
+          set_profile(hm_profile, hm_generation, "testuser")
+          assert "${pkgs.coreutils}" in generations(hm_profile).values()
           server.systemctl("start sower-garden.service", "testuser")
           server.wait_for_unit("sower-garden.service", "testuser")
-          server.wait_until_succeeds(
-              f"sower garden trigger --type home-manager"
-              f" --socket /run/user/{hm_uid}/sower-garden/admin.sock",
-              timeout=120,
+          wait_for_polled_activation(
+              wrapper_seed_sids["home/testuser"],
+              f"_SYSTEMD_USER_UNIT=sower-garden.service _UID={hm_uid}",
           )
           server.wait_until_succeeds(
               "test \"$(readlink -f /home/testuser/.local/state/home-manager/gcroots/current-home)\""
@@ -702,15 +773,13 @@ testers.runNixOSTest {
           )
           server.succeed(f"nix-store --check-validity {shlex.quote(home_target)}")
           server.succeed(f"test ! -e {shlex.quote(wrappers['home/testuser'])}")
+          assert_retained(hm_profile, home_target)
 
       with subtest("nixos garden downloads and activates the manifest target"):
           nixos_target = manifests["nixos/server"]["artifact"]
           server.systemctl("start sower-garden.service")
           server.wait_for_unit("sower-garden.service")
-          server.succeed(
-              f"{deploy} --seed {seeds['nixos/server']['sid']} --force",
-              timeout=120,
-          )
+          wait_for_polled_activation(wrapper_seed_sids["nixos/server"], "--unit=sower-garden.service")
           server.wait_until_succeeds(
               f"test \"$(readlink -f /run/current-system)\" = {shlex.quote(nixos_target)}",
               timeout=30,
@@ -718,6 +787,11 @@ testers.runNixOSTest {
           server.succeed(f"test \"$(cat {shlex.quote(nixos_target)}/sower-wrapper-e2e)\" = canonical-nixos")
           server.succeed(f"nix-store --check-validity {shlex.quote(nixos_target)}")
           server.succeed(f"test ! -e {shlex.quote(wrappers['nixos/server'])}")
+          assert_retained(system_profile, nixos_target, server_profile)
+          assert boot_link in generations(system_profile)
+          server.succeed(
+              f"test \"$(readlink --canonicalize-existing /run/booted-system)\" = {shlex.quote(server_profile)}"
+          )
 
       with subtest("native seed subscriptions stage or install exact profile targets"):
           trigger = "sower garden trigger --config-file /etc/sower/client.json"
@@ -732,7 +806,10 @@ testers.runNixOSTest {
           pid = server.succeed(main_pid).strip()
           # Generate these in the builder so no VM image can contain them.
           fixtures = {}
-          for fixture in ("package", "devshell", "service", "staged"):
+          for fixture in (
+              "package", "devshell", "service", "staged",
+              "package-update", "devshell-update", "service-update", "staged-update", "failed",
+          ):
               directory = f"/tmp/sower-profile-fixture-{fixture}"
               fixtures[fixture] = builder.succeed(
                   f"mkdir {directory} && printf %s canonical-{fixture} > {directory}/marker"
@@ -746,45 +823,49 @@ testers.runNixOSTest {
               f" {fixture_args}"
           )
 
-          def deploy_fixture(fixture, seed_type):
+          def deploy_fixture(name, seed_type, fixture, expected="success"):
               builder.succeed(
-                  f"sower seed --name fixture-{fixture} --type {seed_type} submit"
+                  f"sower seed --name fixture-{name} --type {seed_type} submit"
                   f" --path {shlex.quote(fixtures[fixture])} --tag system=${system}"
               )
-              feedback = server.succeed(trigger)
-              started = re.search(
-                  rf"started fixture-{fixture} \({seed_type}\), deployment (dply_[A-Za-z0-9_-]+)",
-                  feedback,
-              )
-              assert started, feedback
-              deployment = f"/deployments/{started[1]}"
-              server.wait_until_succeeds(
-                  api("GET", deployment)
-                  + " | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)[\"state\"] != \"completed\")'",
-                  timeout=30,
-              )
-              result = json.loads(server.succeed(api("GET", deployment)))
-              assert result["result"] == "success", result
+              wait_for_deployment(server.succeed(trigger), f"fixture-{name}", seed_type, expected)
 
-          deploy_fixture("staged", "service")
+          deploy_fixture("staged", "service", "staged")
           server.succeed(f"nix-store --check-validity {shlex.quote(fixtures['staged'])}")
           staged_profile = "${profileRoot}/service/staged-service/profile"
           server.succeed(f"test ! -e {staged_profile} && test ! -L {staged_profile}")
           server.succeed(f"test ! -e {reloaded}")
+          server.succeed(f"runuser --user sower-garden -- mkdir --parents {staged_profile.rsplit('/', 1)[0]}")
+          set_profile(staged_profile, "${pkgs.coreutils}", "sower-garden")
+          set_profile(staged_profile, "${pkgs.bash}", "sower-garden")
+          staged_before = generations(staged_profile)
+          deploy_fixture("staged", "service", "staged-update")
+          assert generations(staged_profile) == staged_before
+          server.succeed(
+              f"test \"$(readlink --canonicalize-existing {staged_profile})\" = ${pkgs.bash}"
+          )
+          server.succeed(f"test ! -e {reloaded}")
 
           for seed_type in ("package", "devshell", "service"):
-              deploy_fixture(seed_type, seed_type)
+              deploy_fixture(seed_type, seed_type, seed_type)
               profile = f"${profileRoot}/{seed_type}/installed-{seed_type}/profile"
-              server.succeed(
-                  f"test -L {profile} && test \"$(readlink -f {profile})\""
-                  f" = {shlex.quote(fixtures[seed_type])}",
-              )
+              assert_retained(profile, fixtures[seed_type])
+              set_profile(profile, "${pkgs.coreutils}", "sower-garden")
+              before = generations(profile)
+              assert len(before) == 2, before
+              update = f"{seed_type}-update"
+              deploy_fixture(seed_type, seed_type, update)
+              assert_retained(profile, fixtures[update])
               if seed_type != "service":
                   server.succeed(f"test ! -e {reloaded}")
 
-          server.succeed(f"test \"$(cat {reloaded})\" = canonical-service")
+          server.succeed(f"test \"$(cat {reloaded})\" = canonical-service-update")
           assert server.succeed(main_pid).strip() == pid, "reload restarted the running unit"
           server.succeed(f"test \"$(systemctl is-active {stopped_service})\" = inactive")
+          service_profile = "${profileRoot}/service/installed-service/profile"
+          deploy_fixture("service", "service", "failed", expected="failure")
+          assert_retained(service_profile, fixtures["failed"], fixtures["service-update"])
+          server.succeed(f"test \"$(cat {reloaded})\" = canonical-service-update")
 
       def assert_lifecycle(machine, unit, user=None):
           ctl = f"systemctl --machine={user}@.host --user" if user else "systemctl"

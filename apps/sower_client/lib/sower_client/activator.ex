@@ -22,6 +22,9 @@ defmodule SowerClient.Activator do
   3. For **home-manager** with mismatched username:
      Uses socket activation when available, otherwise returns
      `{:error, :username_mismatch}`.
+
+  Optional generation retention is local to an activation request. An older
+  activator can still activate; lack of a retention acknowledgement is a warning.
   """
 
   use TypedStruct
@@ -33,18 +36,23 @@ defmodule SowerClient.Activator do
   @recv_timeout 300_000
 
   typedstruct module: Request do
+    @moduledoc "Request on the local activator protocol."
     field(:id, String.t(), enforce: true)
     field(:type, String.t(), enforce: true)
     field(:path, String.t())
     field(:mode, String.t())
     field(:reason, String.t())
+    field(:keep_generations, pos_integer())
+    field(:expected_username, String.t())
   end
 
   typedstruct module: Response do
+    @moduledoc "Streamed output or completion from the local activator."
     field(:id, String.t(), enforce: true)
     field(:type, String.t(), enforce: true)
     field(:data, String.t())
     field(:exit_code, integer())
+    field(:retention_handled, boolean())
   end
 
   @doc """
@@ -56,6 +64,7 @@ defmodule SowerClient.Activator do
   - `:mode` - Activation mode (e.g., "switch", "boot", "test")
   - `:on_output` - Callback function for streaming output: `(String.t() -> any())`
   - `:tags` - Seed tags for privilege checking (home-manager seeds with username tag)
+  - `:keep_generations` - Optional generation limit after successful activation
 
   ## Returns
 
@@ -114,14 +123,16 @@ defmodule SowerClient.Activator do
       id: generate_request_id(),
       type: type,
       path: path,
-      mode: mode
+      mode: mode,
+      keep_generations: Keyword.get(opts, :keep_generations),
+      expected_username: expected_username(type, opts)
     }
 
     with {:ok, socket} <- connect(socket_path),
          :ok <- send_request(socket, request),
          result <- receive_responses(socket, request.id, on_output) do
       :gen_tcp.close(socket)
-      result
+      finish(result, request, on_output)
     end
   end
 
@@ -143,7 +154,7 @@ defmodule SowerClient.Activator do
          :ok <- send_request(socket, request),
          result <- receive_responses(socket, request.id, on_output) do
       :gen_tcp.close(socket)
-      result
+      finish(result, request, on_output)
     end
   end
 
@@ -170,7 +181,9 @@ defmodule SowerClient.Activator do
       id: generate_request_id(),
       type: type,
       path: path,
-      mode: mode
+      mode: mode,
+      keep_generations: Keyword.get(opts, :keep_generations),
+      expected_username: expected_username(type, opts)
     }
 
     with :ok <- validate_privileges(type, tags),
@@ -272,9 +285,22 @@ defmodule SowerClient.Activator do
       |> maybe_put("path", request.path)
       |> maybe_put("mode", request.mode)
       |> maybe_put("reason", request.reason)
+      |> maybe_put(
+        "keep_generations",
+        request.keep_generations && min(request.keep_generations, 0xFFFF_FFFF_FFFF_FFFF)
+      )
+      |> maybe_put("expected_username", request.expected_username)
 
     Jason.encode!(map)
   end
+
+  defp expected_username("home-manager", opts) do
+    if opts[:keep_generations] do
+      Enum.find_value(opts[:tags] || [], fn tag -> if tag.key == "username", do: tag.value end)
+    end
+  end
+
+  defp expected_username(_type, _opts), do: nil
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
@@ -327,18 +353,33 @@ defmodule SowerClient.Activator do
   end
 
   defp handle_response(_socket, %Response{type: "complete"} = response, _on_output, acc) do
-    output = Enum.reverse(acc)
-
-    case response.exit_code do
-      0 -> {:ok, output}
-      code -> {:error, code, output}
-    end
+    {:complete, response, Enum.reverse(acc)}
   end
 
   defp handle_response(socket, %Response{} = response, on_output, acc) do
     Logger.warning(msg: "Unknown response type", type: response.type)
     receive_loop(socket, response.id, on_output, acc)
   end
+
+  defp finish(
+         {:complete, %Response{exit_code: 0} = response, output},
+         %Request{} = request,
+         on_output
+       ) do
+    if request.keep_generations && response.retention_handled != true do
+      line = "Warning: activator did not acknowledge generation retention; upgrade the activator"
+      Logger.warning(msg: line)
+      on_output.(line)
+      {:ok, output ++ [line]}
+    else
+      {:ok, output}
+    end
+  end
+
+  defp finish({:complete, %Response{} = response, output}, %Request{}, _on_output),
+    do: {:error, response.exit_code, output}
+
+  defp finish(error, %Request{}, _on_output), do: error
 
   defp parse_response(line) do
     line = String.trim_trailing(line, "\n")
@@ -349,7 +390,8 @@ defmodule SowerClient.Activator do
           id: id,
           type: type,
           data: data["data"],
-          exit_code: data["exit_code"]
+          exit_code: data["exit_code"],
+          retention_handled: data["retention_handled"]
         }
 
         {:ok, response}
@@ -423,7 +465,7 @@ defmodule SowerClient.Activator do
     payload = [encode_request(request), "\n"]
     Port.command(port, payload)
 
-    port_receive_loop(port, request.id, on_output, "", [])
+    finish(port_receive_loop(port, request.id, on_output, "", []), request, on_output)
   end
 
   defp port_receive_loop(port, request_id, on_output, buffer, acc) do
@@ -481,10 +523,8 @@ defmodule SowerClient.Activator do
         on_output.(resp.data)
         {:continue, [resp.data | acc]}
 
-      {:ok, %Response{id: ^request_id, type: "complete", exit_code: code}} ->
-        output = Enum.reverse(acc)
-        result = if code == 0, do: {:ok, output}, else: {:error, code, output}
-        {:complete, result}
+      {:ok, %Response{id: ^request_id, type: "complete"} = response} ->
+        {:complete, {:complete, response, Enum.reverse(acc)}}
 
       {:ok, %Response{id: other_id}} ->
         Logger.warning(

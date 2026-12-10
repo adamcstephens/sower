@@ -364,6 +364,110 @@ defmodule SowerClient.ConfigTest do
       refute Jason.encode!(config.subscriptions) =~ "worker@blue.service"
     end
 
+    test "keeps generation retention out of subscription sync for all activation types" do
+      types = ["nixos", "home-manager", "package", "devshell", "service"]
+
+      subscriptions =
+        Map.new(types, fn type ->
+          {type, Map.put(profile_subscription(type), "retention", %{"keep_generations" => 3})}
+        end)
+
+      config = load_subscriptions(subscriptions)
+
+      assert config.retention == Map.new(types, &{&1, 3})
+
+      baseline =
+        load_subscriptions(
+          Map.new(subscriptions, fn {name, sub} ->
+            {name, Map.delete(sub, "retention")}
+          end)
+        )
+
+      payload = %{subscriptions: Enum.map(config.subscriptions, &Map.from_struct/1)}
+      assert payload.subscriptions == Enum.map(baseline.subscriptions, &Map.from_struct/1)
+      refute Jason.encode!(payload) =~ "keep_generations"
+    end
+
+    test "rejects invalid retention and ignores a top-level retention setting" do
+      assert Config.load(skip_config_file: true, overrides: %{"retention" => %{"tool" => 3}}).retention ==
+               %{}
+
+      for retention <- [
+            nil,
+            3,
+            %{},
+            %{"keep_generations" => 0},
+            %{"keep_generations" => -1},
+            %{"keep_generations" => "3"},
+            %{"keep_generations" => 3.0},
+            %{"keep_generations" => 3, "unused" => true}
+          ] do
+        assert_raise ArgumentError, ~r/retention.keep_generations/, fn ->
+          load_subscriptions(%{
+            "tool" => Map.put(profile_subscription("package"), "retention", retention)
+          })
+        end
+      end
+    end
+
+    test "rejects differing explicit counts for the system profile" do
+      system = profile_subscription("nixos")
+      one = Map.put(system, "retention", %{"keep_generations" => 1})
+      two = Map.put(system, "retention", %{"keep_generations" => 2})
+
+      assert_raise ArgumentError, ~r/conflicting retention.*nixos/, fn ->
+        load_subscriptions(%{"first" => one, "second" => two})
+      end
+
+      assert load_subscriptions(%{"first" => one, "second" => one}).retention ==
+               %{"first" => 1, "second" => 1}
+
+      assert load_subscriptions(%{"first" => one, "second" => system}).retention == %{
+               "first" => 1
+             }
+    end
+
+    test "compares home-manager retention by username selector, not seed name" do
+      alice = %{
+        "seed_type" => "home-manager",
+        "seed_name" => "first",
+        "rules" => ["username=alice"],
+        "retention" => %{"keep_generations" => 1}
+      }
+
+      second = %{alice | "seed_name" => "second", "retention" => %{"keep_generations" => 2}}
+      bob = %{second | "rules" => ["username=bob"]}
+
+      for sub <- [second, %{second | "rules" => []}] do
+        assert_raise ArgumentError, ~r/conflicting retention.*home-manager/, fn ->
+          load_subscriptions(%{"first" => alice, "second" => sub})
+        end
+      end
+
+      assert load_subscriptions(%{"first" => alice, "second" => bob}).retention ==
+               %{"first" => 1, "second" => 2}
+
+      assert load_subscriptions(%{
+               "first" => alice,
+               "second" => Map.drop(second, ["rules", "retention"])
+             }).retention ==
+               %{"first" => 1}
+    end
+
+    test "does not apply retention to a second subscription that reuses the same name" do
+      one =
+        Map.merge(profile_subscription("nixos"), %{
+          "name" => "shared",
+          "retention" => %{"keep_generations" => 1}
+        })
+
+      two = Map.put(profile_subscription("package"), "name", "shared")
+
+      assert_raise ArgumentError, ~r/duplicate subscription name.*shared/, fn ->
+        load_subscriptions([one, two])
+      end
+    end
+
     test "rejects ambiguous or unsafe profile subscriptions" do
       sub = profile_subscription("package")
 

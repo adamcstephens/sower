@@ -109,13 +109,17 @@ pub(super) fn run_with_network<R: BufRead>(
                 kind: ResponseType::Error,
                 data: err.to_string(),
                 exit_code: None,
+                retention_handled: None,
             });
             1
         }
     };
     slot.clear();
 
-    send(&Response::complete(req.id, exit_code));
+    let retained = req.keep_generations.is_some() && exit_code == 0 && req.kind != REQ_REBOOT;
+    let mut complete = Response::complete(req.id, exit_code);
+    complete.retention_handled = retained.then_some(true);
+    send(&complete);
     Ok(())
 }
 

@@ -4,7 +4,8 @@ defmodule SowerClient.Config do
 
   Supports `_file` suffix for reading secrets from files.
   Profile subscriptions require an explicit system equality rule. Service restart units
-  are local operator settings, indexed separately from subscriptions sent to the server.
+  and generation retention are local operator settings, indexed separately from
+  subscriptions sent to the server.
 
   Default config location: `~/.config/sower/client.json` or `/etc/sower/client.json`
   """
@@ -72,6 +73,13 @@ defmodule SowerClient.Config do
         additionalProperties: %Schema{type: :array, items: %Schema{type: :string}},
         description: "Local restart units indexed by subscription name"
       },
+      retention: %Schema{
+        type: :object,
+        readOnly: true,
+        default: %{},
+        additionalProperties: %Schema{type: :integer, minimum: 1},
+        description: "Local generation limits indexed by subscription name"
+      },
       policy: %Schema{
         type: :object,
         additionalProperties: SowerClient.Orchestration.Subscription.Policy,
@@ -135,6 +143,7 @@ defmodule SowerClient.Config do
     |> case do
       {:ok, cfg} ->
         validate_profile_subscriptions!(cfg)
+        |> validate_retention!()
 
       {:error, errors} ->
         Logger.error(msg: "Failed to read configuration", errors: errors)
@@ -426,30 +435,54 @@ defmodule SowerClient.Config do
 
   defp preprocess_subscriptions(%{"subscriptions" => subscriptions} = config)
        when is_list(subscriptions) do
-    {subscriptions, units} =
-      Enum.map_reduce(subscriptions, %{}, fn sub, units ->
+    {subscriptions, {units, retention}} =
+      Enum.map_reduce(subscriptions, {%{}, %{}}, fn sub, {units, retention} ->
         sub = sub |> parse_subscription_rules() |> fill_default_subscription_name()
-
-        case Map.pop(sub, "restart_units", :absent) do
-          {:absent, sub} ->
-            {sub, units}
-
-          {values, %{"seed_type" => "service", "name" => name} = sub} ->
-            unless is_list(values) && Enum.all?(values, &literal_unit?/1) do
-              raise ArgumentError, "#{name}: restart_units must list literal systemd unit names"
-            end
-
-            {sub, Map.put(units, name, values)}
-
-          _ ->
-            raise ArgumentError, "only service subscriptions may specify restart_units"
-        end
+        {sub, units} = pop_restart_units(sub, units)
+        {sub, retention} = pop_retention(sub, retention)
+        {sub, {units, retention}}
       end)
 
-    config |> Map.put("subscriptions", subscriptions) |> Map.put("restart_units", units)
+    config
+    |> Map.put("subscriptions", subscriptions)
+    |> Map.put("restart_units", units)
+    |> Map.put("retention", retention)
   end
 
-  defp preprocess_subscriptions(config), do: Map.delete(config, "restart_units")
+  defp preprocess_subscriptions(config), do: Map.drop(config, ["restart_units", "retention"])
+
+  defp pop_restart_units(sub, units) do
+    case Map.pop(sub, "restart_units", :absent) do
+      {:absent, sub} ->
+        {sub, units}
+
+      {values, %{"seed_type" => "service", "name" => name} = sub} ->
+        unless is_list(values) && Enum.all?(values, &literal_unit?/1) do
+          raise ArgumentError, "#{name}: restart_units must list literal systemd unit names"
+        end
+
+        {sub, Map.put(units, name, values)}
+
+      _ ->
+        raise ArgumentError, "only service subscriptions may specify restart_units"
+    end
+  end
+
+  defp pop_retention(sub, retention) do
+    case Map.pop(sub, "retention", :absent) do
+      {:absent, sub} ->
+        {sub, retention}
+
+      {%{"keep_generations" => count} = setting, %{"name" => name, "seed_type" => type} = sub}
+      when map_size(setting) == 1 and is_binary(name) and is_integer(count) and count > 0 and
+             (type in ["nixos", "home-manager"] or SowerClient.Seed.profile_type?(type)) ->
+        {sub, Map.put(retention, name, count)}
+
+      _ ->
+        raise ArgumentError,
+              "#{sub["name"]}: retention.keep_generations must be a positive integer on a Garden-managed subscription"
+    end
+  end
 
   defp literal_unit?(name) when is_binary(name) do
     Regex.match?(~r/\A[A-Za-z0-9_:][A-Za-z0-9_.:@-]*\.[A-Za-z]+\z/, name)
@@ -485,6 +518,54 @@ defmodule SowerClient.Config do
     end)
 
     config
+  end
+
+  defp validate_retention!(%__MODULE__{retention: retention} = config)
+       when map_size(retention) == 0,
+       do: config
+
+  defp validate_retention!(%__MODULE__{} = config) do
+    config.subscriptions
+    |> Enum.frequencies_by(& &1.name)
+    |> Enum.each(fn {name, count} ->
+      if count > 1 and Map.has_key?(config.retention, name) do
+        raise ArgumentError, "duplicate subscription name with retention: #{name}"
+      end
+    end)
+
+    limits =
+      Enum.reduce(config.subscriptions, %{}, fn sub, limits ->
+        case {sub.seed_type, Map.fetch(config.retention, sub.name)} do
+          {"nixos", {:ok, count}} ->
+            put_retention_limit!(limits, {"nixos", nil}, count)
+
+          {"home-manager", {:ok, count}} ->
+            rule = Enum.find(sub.rules, &(&1.key == "username"))
+            put_retention_limit!(limits, {"home-manager", get_in(rule.value)}, count)
+
+          _ ->
+            limits
+        end
+      end)
+
+    if count = Map.get(limits, {"home-manager", nil}) do
+      Enum.each(limits, fn
+        {{"home-manager", _}, other} when other != count ->
+          raise ArgumentError, "conflicting retention.keep_generations for home-manager profile"
+
+        _ ->
+          :ok
+      end)
+    end
+
+    config
+  end
+
+  defp put_retention_limit!(limits, {type, _} = target, count) do
+    Map.update(limits, target, count, fn
+      ^count -> count
+      _ -> raise ArgumentError, "conflicting retention.keep_generations for #{type} profile"
+    end)
   end
 
   defp parse_subscription_rules(%{"rules" => rules} = sub) when is_list(rules) do

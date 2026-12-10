@@ -196,6 +196,8 @@ fn deploy_sudo(args: &DeployArgs) -> Result<()> {
         }
         .to_owned(),
         reason: String::new(),
+        keep_generations: None,
+        expected_username: None,
         network_action: None,
         execution_id: None,
         lease: None,
@@ -255,15 +257,7 @@ impl SeedManifest {
         let valid_artifact = manifest
             .artifact
             .strip_prefix("/nix/store/")
-            .and_then(|path| path.split_once('-'))
-            .is_some_and(|(hash, name)| {
-                hash.len() == 32
-                    && hash
-                        .bytes()
-                        .all(|byte| b"0123456789abcdfghijklmnpqrsvwxyz".contains(&byte))
-                    && !name.is_empty()
-                    && !name.contains('/')
-            });
+            .is_some_and(super::is_store_basename);
         if !valid_artifact {
             bail!("seed manifest artifact must be a top-level Nix store path");
         }

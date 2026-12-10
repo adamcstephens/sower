@@ -434,7 +434,7 @@ defmodule Sower.Orchestration.DeployDirectTest do
       garden = with_policy(garden, @direct_policy)
 
       assert {:ok, dispatched} = Deployment.deploy_direct(garden, seed)
-      assert [%{subscription_sid: sid}] = dispatched.seed_deployments
+      assert [%{subscription_sid: sid, subscription_trigger: nil}] = dispatched.seed_deployments
       assert sid == subscription.sid
 
       deployment =
@@ -442,6 +442,23 @@ defmodule Sower.Orchestration.DeployDirectTest do
 
       assert [%{id: linked_id}] = deployment.subscriptions
       assert linked_id == subscription.id
+
+      assert_receive %Phoenix.Socket.Broadcast{event: "deployment"}
+
+      assert {:ok, finished} =
+               Deployment.update_deployment(deployment, %{state: :completed, result: :success})
+
+      user = user_fixture(%{org_id: garden.org_id})
+      assert {:ok, retry} = Deployment.retry_deployment(finished, user.id)
+      retry_sid = retry.sid
+
+      assert_receive %Phoenix.Socket.Broadcast{
+        event: "deployment",
+        payload: %{
+          sid: ^retry_sid,
+          seed_deployments: [%{subscription_sid: ^sid, subscription_trigger: nil}]
+        }
+      }
     end
 
     test "ignores subscription tag rules when matching", %{garden: garden, seed: seed} do

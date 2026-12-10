@@ -7,6 +7,8 @@ defmodule Sower.Orchestration.Deployment do
   Requests use the existing asynchronous dispatch path; empty selectors select
   only pending work. Profile deployments require a capable garden and a matching
   subscription; direct deployment never targets these seeds.
+  NixOS and Home Manager subscription plans retain their trigger and exact
+  subscription SID for replay, without changing seed-only deduplication.
   """
 
   use Sower.Schema
@@ -501,7 +503,10 @@ defmodule Sower.Orchestration.Deployment do
         select: {sd.seed_id, sd.subscription_sid, sd.subscription_action}
       )
       |> Repo.all()
-      |> MapSet.new()
+      |> MapSet.new(fn
+        {seed_id, _sid, nil} -> {seed_id, nil, nil}
+        key -> key
+      end)
 
     from(s in Subscription,
       where: s.garden_id == ^garden.id,
@@ -514,7 +519,11 @@ defmodule Sower.Orchestration.Deployment do
              Policy.evaluate(sub.policy, :manual, now, sub.seed_type, sub.timezone),
            %Seed{} = seed <- match_seed(sub) do
         item = subscription_item(sub, seed, :manual, action)
-        {sid, cap} = if item.subscription_trigger, do: {sub.sid, item.action}, else: {nil, nil}
+
+        {sid, cap} =
+          if SowerClient.Seed.profile_type?(seed.seed_type),
+            do: {sub.sid, item.action},
+            else: {nil, nil}
 
         if MapSet.member?(deployed, {seed.id, sid, cap}) or
              (cap == "stage" and MapSet.member?(deployed, {seed.id, sid, "activate"})),
@@ -993,7 +1002,7 @@ defmodule Sower.Orchestration.Deployment do
           end
 
         seed ->
-          {:cont, [subscription_item(sub, seed, nil, nil) | acc]}
+          {:cont, [subscription_item(sub, seed, trigger, nil) | acc]}
       end
     end)
   end
@@ -1001,9 +1010,16 @@ defmodule Sower.Orchestration.Deployment do
   defp subscription_item(%Subscription{} = sub, %Seed{} = seed, trigger, action) do
     item = %SowerClient.Orchestration.SeedDeployment{subscription_sid: sub.sid, seed: seed}
 
-    if SowerClient.Seed.profile_type?(seed.seed_type),
-      do: %{item | action: to_string(action), subscription_trigger: to_string(trigger)},
-      else: item
+    cond do
+      SowerClient.Seed.profile_type?(seed.seed_type) ->
+        %{item | action: to_string(action), subscription_trigger: to_string(trigger)}
+
+      seed.seed_type in ["nixos", "home-manager"] ->
+        %{item | subscription_trigger: to_string(trigger)}
+
+      true ->
+        item
+    end
   end
 
   defp dispatch_seed_deploys(request_id, garden_id, seed_deploys, subscriptions, opts) do
@@ -1117,9 +1133,10 @@ defmodule Sower.Orchestration.Deployment do
 
   defp compute_content_hash(items) do
     items
-    |> Enum.map(fn
-      %{subscription_trigger: nil} = item -> item.seed.id
-      item -> "#{item.seed.id}/#{item.subscription_sid}/#{item.action}"
+    |> Enum.map(fn item ->
+      if SowerClient.Seed.profile_type?(item.seed.seed_type),
+        do: "#{item.seed.id}/#{item.subscription_sid}/#{item.action}",
+        else: item.seed.id
     end)
     |> Enum.sort()
     |> Enum.join(":")
@@ -1174,7 +1191,7 @@ defmodule Sower.Orchestration.Deployment do
       %SowerClient.Orchestration.SeedDeployment{
         seed: seed,
         subscription_sid: row.subscription_sid || subscription_sid,
-        subscription_trigger: row.subscription_trigger,
+        subscription_trigger: row.subscription_sid && row.subscription_trigger,
         action: row.subscription_action || deployment.direct_action,
         override: deployment.direct_override
       }

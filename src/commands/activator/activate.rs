@@ -13,8 +13,11 @@ pub const REQ_REBOOT: &str = "reboot";
 pub type OutputCallback = Arc<dyn Fn(&str, bool) + Send + Sync>;
 
 pub fn run(req: &Request, callback: OutputCallback) -> Result<i32> {
-    match req.kind.as_str() {
-        REQ_REBOOT => stream(reboot_cmd(), &callback),
+    if req.kind == REQ_REBOOT {
+        return stream(reboot_cmd(), &callback);
+    }
+    let lock = super::retention::activation_lock(&req.kind);
+    let exit = match req.kind.as_str() {
         SEED_HOME_MANAGER => stream(home_manager_cmd(&req.path), &callback),
         SEED_NIXOS => {
             let exit = stream(nixos_profile_cmd(&req.path), &callback)?;
@@ -24,7 +27,19 @@ pub fn run(req: &Request, callback: OutputCallback) -> Result<i32> {
             stream(nixos_switch_cmd(&req.path, &req.mode), &callback)
         }
         other => Err(anyhow!("unsupported seed type: {other}")),
+    }?;
+    if exit == 0
+        && let Some(keep) = req.keep_generations
+    {
+        let result = lock.and_then(|_lock| super::retention::prune(req, keep.get()));
+        if let Err(error) = result {
+            callback(
+                &format!("Warning: generation retention failed: {error:#}"),
+                true,
+            );
+        }
     }
+    Ok(exit)
 }
 
 fn reboot_cmd() -> Command {

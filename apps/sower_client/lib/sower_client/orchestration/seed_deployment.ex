@@ -1,5 +1,5 @@
 defmodule SowerClient.Orchestration.SeedDeployment do
-  @moduledoc "A dispatched seed, with the trigger and action ceiling for matched profile subscriptions."
+  @moduledoc "A dispatched seed with subscription provenance, when known, and an optional action ceiling."
 
   use SowerClient.Schema
 
@@ -17,7 +17,8 @@ defmodule SowerClient.Orchestration.SeedDeployment do
         type: :string,
         enum: ["manual", "scheduled", "realtime", "poll_on_connect"],
         nullable: true,
-        description: "Trigger authorizing this profile subscription's action"
+        description:
+          "Trigger of the subscription that planned this seed; absent on direct or historical deployments without provenance"
       },
       action: %Schema{
         type: :string,

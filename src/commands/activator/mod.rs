@@ -17,6 +17,7 @@ mod network_host;
 mod network_policy;
 mod peercred;
 pub(crate) mod protocol;
+mod retention;
 mod time;
 
 #[derive(Debug, Args)]

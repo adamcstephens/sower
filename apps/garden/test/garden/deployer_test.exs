@@ -330,6 +330,37 @@ defmodule Garden.DeployerTest do
       end
     end
 
+    test "canonical activations only carry retention for a proven, permitted local subscription" do
+      for type <- ["nixos", "home-manager"] do
+        {sd, sub} = profile_request(type)
+        sd = %{sd | action: nil}
+        other = %{sub | name: "other-local-name", sid: "sub_other"}
+
+        for {request, registered, expected} <- [
+              {sd, sub, 2},
+              {%{sd | subscription_trigger: nil}, sub, nil},
+              {%{sd | subscription_trigger: "realtime"}, sub, nil},
+              {%{sd | action: "activate", override: true}, sub, nil},
+              {%{sd | seed: %{sd.seed | tags: []}}, sub, nil},
+              {%{sd | subscription_sid: other.sid}, other, nil},
+              {sd, %{sub | sid: "stale"}, nil}
+            ] do
+          capture_seed_result_lines(%Deployment{sid: "dep", seed_deployments: [request]},
+            find_subscription_fun: fn _ -> registered end,
+            garden_config_fun: fn ->
+              %SowerClient.Config{subscriptions: [sub, other], retention: %{sub.name => 2}}
+            end,
+            activate_seed_fun: fn _seed, _mode, _output, keep ->
+              send(self(), {:activated, keep})
+              {:ok, []}
+            end
+          )
+
+          assert_received {:activated, ^expected}
+        end
+      end
+    end
+
     @tag :tmp_dir
     test "both the wire action and local trigger cap an activation at stage", %{tmp_dir: root} do
       {sd, sub} = profile_request("package")

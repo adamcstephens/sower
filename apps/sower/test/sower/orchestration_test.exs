@@ -1087,6 +1087,12 @@ defmodule Sower.OrchestrationTest do
       assert payload.sid == unresolved.sid
       assert payload.skipped == false
       assert is_binary(payload.request_id)
+      subscription_sid = subscription.sid
+
+      assert [%{subscription_sid: ^subscription_sid, subscription_trigger: nil}] =
+               payload.seed_deployments
+
+      assert Orchestration.Deployment.pending_seeds(garden) == []
 
       refreshed = Orchestration.get_deployment_sid!(unresolved.sid)
 

@@ -43,6 +43,77 @@ defmodule Sower.Orchestration.PendingDeploymentsTest do
     assert Enum.map(Deployment.pending_seeds(garden), & &1.sid) == [latest.sid]
     assert Enum.map(Deployment.pending_seeds(other_garden), & &1.sid) == [other_seed.sid]
     assert Repo.aggregate(Deployment, :count) == 0
+
+    SowerWeb.Endpoint.subscribe("garden:#{garden.sid}")
+
+    request =
+      SowerClient.Orchestration.DeploymentRequest.cast!(%{
+        request_id: SowerClient.Sid.generate("req"),
+        subscription_sids: []
+      })
+
+    assert {:ok, _, _} = Deployment.handle_deployment_request(request, garden)
+    latest_sid = latest.sid
+
+    assert_receive %Phoenix.Socket.Broadcast{
+      event: "deployment",
+      payload: %{
+        seed_deployments: [
+          %{seed: %{sid: ^latest_sid}, subscription_trigger: "manual", action: nil}
+        ]
+      }
+    }
+  end
+
+  for type <- ["nixos", "home-manager"] do
+    test "#{type} retains the selected subscription on retry without changing seed-only dedup", %{
+      garden: garden
+    } do
+      seed = seed_fixture(%{seed_type: unquote(type)})
+      attrs = %{garden_id: garden.id, seed_name: seed.name, seed_type: seed.seed_type}
+      sibling = subscription_fixture(Map.put(attrs, :name, "sibling"))
+      selected = subscription_fixture(Map.put(attrs, :name, "selected"))
+      sid = selected.sid
+
+      request =
+        SowerClient.Orchestration.DeploymentRequest.cast!(%{
+          request_id: SowerClient.Sid.generate("req"),
+          subscription_sids: [sid],
+          subscription_trigger: "scheduled"
+        })
+
+      assert {:ok, fresh} = Deployment.request_deployment(request)
+
+      assert [%{subscription_sid: ^sid, subscription_trigger: "scheduled", action: nil}] =
+               fresh.seed_deployments
+
+      assert {:ok, %{skipped: true}} =
+               Deployment.request_deployment(%{request | subscription_sids: [sibling.sid]})
+
+      assert Deployment.pending_seeds(garden) == []
+      deployment = Deployment.get_deployment_sid!(fresh.sid)
+
+      assert deployment.content_hash ==
+               Base.encode16(:crypto.hash(:sha256, to_string(seed.id)), case: :lower)
+
+      assert {:ok, finished} =
+               Deployment.update_deployment(deployment, %{state: :completed, result: :success})
+
+      SowerWeb.Endpoint.subscribe("garden:#{garden.sid}")
+      user = user_fixture(%{org_id: garden.org_id})
+      assert {:ok, retry} = Deployment.retry_deployment(finished, user.id)
+      retry_sid = retry.sid
+
+      assert_receive %Phoenix.Socket.Broadcast{
+        event: "deployment",
+        payload: %{
+          sid: ^retry_sid,
+          seed_deployments: [
+            %{subscription_sid: ^sid, subscription_trigger: "scheduled", action: nil}
+          ]
+        }
+      }
+    end
   end
 
   test "matches non-force deduplication across deployment states without changing history", %{

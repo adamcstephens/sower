@@ -101,6 +101,20 @@ defmodule Garden.Socket.LifecycleTest do
       assert Enum.find(result, &(&1.seed_name == "user")).sid == "sub_def"
     end
 
+    test "retention-owning local subscription never receives a sibling's SID" do
+      a = %Subscription{name: "a", seed_name: "host", seed_type: "nixos"}
+      b = %{a | name: "b"}
+      retention = %{"a" => 2}
+      a_reply = %{"name" => "a", "seed_name" => "host", "seed_type" => "nixos", "sid" => "sub_a"}
+      b_reply = %{a_reply | "name" => "b", "sid" => "sub_b"}
+
+      merged = Lifecycle.merge_subscriptions([a, b], [a_reply, b_reply])
+      assert Map.new(merged, &{&1.sid, retention[&1.name]}) == %{"sub_a" => 2, "sub_b" => nil}
+
+      assert Lifecycle.merge_subscriptions([a, b], [b_reply]) == [%{b | sid: "sub_b"}]
+      assert Lifecycle.merge_subscriptions([a, b], [%{a_reply | "seed_name" => "other"}]) == []
+    end
+
     test "drops config subscriptions not registered on server" do
       config_subs = [
         Subscription.cast!(%{name: "host", seed_name: "host", seed_type: "nixos"}),

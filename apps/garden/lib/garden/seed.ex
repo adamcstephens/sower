@@ -2,7 +2,8 @@ defmodule Garden.Seed do
   @moduledoc """
   Activates NixOS and home-manager seeds via the activator. Subscription profiles
   use native Nix generations owned by the garden; service unit actions come only
-  from local configuration and are retried independently of generation changes.
+  from local configuration. Optional generation retention runs after activation
+  and any service actions succeed, without changing the deployment result.
   """
 
   alias Garden.Profile
@@ -14,14 +15,19 @@ defmodule Garden.Seed do
 
   @default_socket_path "/run/sower-activator/activator.sock"
 
-  def activate(seed, mode \\ "switch", on_output \\ fn _line -> :ok end)
+  def activate(seed, mode \\ "switch", on_output \\ fn _line -> :ok end, keep \\ nil)
 
-  def activate(%Seed{seed_type: "home-manager"} = seed, _mode, on_output) do
-    run_activation("home-manager", seed.artifact, [tags: seed.tags], on_output)
+  def activate(%Seed{seed_type: "home-manager"} = seed, _mode, on_output, keep) do
+    run_activation(
+      "home-manager",
+      seed.artifact,
+      [tags: seed.tags, keep_generations: keep],
+      on_output
+    )
   end
 
-  def activate(%Seed{seed_type: "nixos"} = seed, mode, on_output) do
-    run_activation("nixos", seed.artifact, [mode: mode], on_output)
+  def activate(%Seed{seed_type: "nixos"} = seed, mode, on_output, keep) do
+    run_activation("nixos", seed.artifact, [mode: mode, keep_generations: keep], on_output)
   end
 
   def profile_artifact?(path) do
@@ -38,11 +44,19 @@ defmodule Garden.Seed do
       when Seed.profile_type?(seed.seed_type) do
     with true <- profile_artifact?(seed.artifact),
          {:ok, profile} <- Profile.subscription_path(subscription, config.profiles_directory) do
+      profile = Path.expand(profile)
+
       if Application.get_env(:garden, :enable_activation, true) do
         :global.trans(
           {{__MODULE__, profile}, self()},
           fn ->
-            switch_profile(profile, seed, subscription, config, on_output, cmd)
+            with {:ok, output} <-
+                   switch_profile(profile, seed, subscription, config, on_output, cmd) do
+              keep = Map.get(config.retention, subscription.name)
+              {:ok, prune_profile(profile, keep, output, on_output, cmd)}
+            else
+              {:error, _, _} = error -> error
+            end
           end,
           [node()]
         )
@@ -81,6 +95,55 @@ defmodule Garden.Seed do
       {:error, _, _} = error ->
         error
     end
+  end
+
+  defp prune_profile(_profile, nil, output, _on_output, _cmd), do: output
+
+  defp prune_profile(profile, keep, output, on_output, cmd) do
+    with {:ok, selected} <- File.read_link(profile),
+         {:ok, generations} <- Nix.Profile.generations(profile),
+         selected_link = Path.expand(selected, Path.dirname(profile)),
+         true <- Enum.any?(generations, &(&1.link == selected_link)) do
+      stale =
+        generations
+        |> Enum.reject(&(&1.link == selected_link))
+        |> Enum.map(fn gen ->
+          {id, "-link"} = gen.link |> String.replace_prefix(profile <> "-", "") |> Integer.parse()
+          id
+        end)
+        |> Enum.sort(:desc)
+        |> Enum.drop(keep - 1)
+        |> Enum.map(&Integer.to_string/1)
+
+      case stale do
+        [] ->
+          output
+
+        ids ->
+          args = ["--profile", profile, "--delete-generations" | ids]
+
+          case run_command("nix-env", args, on_output, cmd) do
+            {:ok, lines} ->
+              output ++ lines
+
+            {:error, _, lines} ->
+              retention_warning(profile, Enum.join(lines, "; "), output, on_output)
+          end
+      end
+    else
+      false -> retention_warning(profile, "selected generation not found", output, on_output)
+      {:error, reason} -> retention_warning(profile, inspect(reason), output, on_output)
+    end
+  rescue
+    e in [ArgumentError, SystemLimitError] ->
+      retention_warning(profile, Exception.message(e), output, on_output)
+  end
+
+  defp retention_warning(profile, reason, output, on_output) do
+    Logger.warning(msg: "Generation retention failed", profile: profile, reason: reason)
+    line = "Warning: generation retention failed for #{profile}: #{reason}"
+    on_output.(line)
+    output ++ [line]
   end
 
   defp reload_units(units, scope, installed, on_output, cmd) do

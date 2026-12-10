@@ -12,6 +12,10 @@ pub struct Request {
     #[serde(default)]
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_generations: Option<std::num::NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_id: Option<String>,
@@ -36,6 +40,8 @@ pub struct Response {
     pub data: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_handled: Option<bool>,
 }
 
 impl Response {
@@ -45,6 +51,7 @@ impl Response {
             kind: ResponseType::Output,
             data: data.into(),
             exit_code: None,
+            retention_handled: None,
         }
     }
 
@@ -54,6 +61,7 @@ impl Response {
             kind: ResponseType::Error,
             data: data.into(),
             exit_code: None,
+            retention_handled: None,
         }
     }
 
@@ -63,6 +71,7 @@ impl Response {
             kind: ResponseType::Complete,
             data: String::new(),
             exit_code: Some(exit_code),
+            retention_handled: None,
         }
     }
 }
