@@ -22,12 +22,9 @@ defmodule Garden.Seed do
     run_activation("nixos", seed.artifact, [mode: mode], on_output)
   end
 
-  def profile_artifact?(path) when is_binary(path) do
-    Regex.match?(~r/\A\/nix\/store\/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]+\z/, path) and
-      not String.ends_with?(path, ".drv")
+  def profile_artifact?(path) do
+    Nix.store_path?(path) and not Nix.store_derivation?(path)
   end
-
-  def profile_artifact?(_), do: false
 
   def activate_profile(
         %Seed{} = seed,
