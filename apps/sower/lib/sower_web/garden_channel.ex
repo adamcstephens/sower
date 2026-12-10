@@ -243,16 +243,20 @@ defmodule SowerWeb.GardenChannel do
 
   @impl Phoenix.Channel
   def handle_out("deployment", payload, socket) do
-    if Enum.all?(payload.seed_deployments, fn item ->
-         SowerClient.Seed.supported_target?(
-           item.seed.seed_type,
-           socket.assigns.subscription_profile_types
-         )
-       end) do
+    if deployment_supported?(payload, socket) do
       push(socket, "deployment", payload)
     end
 
     {:noreply, socket}
+  end
+
+  defp deployment_supported?(payload, %Phoenix.Socket{} = socket) do
+    Enum.all?(payload.seed_deployments, fn item ->
+      SowerClient.Seed.supported_target?(
+        item.seed.seed_type,
+        socket.assigns.subscription_profile_types
+      )
+    end)
   end
 
   # provide a standard way of casting the schemas and handling the errors

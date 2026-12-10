@@ -2,6 +2,10 @@ defmodule Sower.Orchestration.SeedDeployment do
   @moduledoc """
   Tracks a seed's progress in a deployment and retains its profile subscription
   authorization for retry and reconnect replay.
+
+  `subscription_sid` snapshots the exact subscription that authorized this
+  seed, even if that subscription is later deleted or resynced. It is separate
+  from the deployment's live subscription association.
   """
 
   use Sower.Schema
