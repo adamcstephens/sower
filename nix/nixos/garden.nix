@@ -283,7 +283,7 @@ in
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
 
         MemoryAccounting = true;
-        MemoryMax = lib.mkDefault (if activatorCfg.network.enable then "infinity" else "200M");
+        MemoryMax = lib.mkDefault (if activatorCfg.network.enable then "infinity" else "300M");
       };
     };
 

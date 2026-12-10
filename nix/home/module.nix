@@ -135,7 +135,7 @@ in
             RuntimeDirectoryMode = "0700";
 
             MemoryAccounting = true;
-            MemoryMax = "200M";
+            MemoryMax = "300M";
           };
 
           Unit = {
