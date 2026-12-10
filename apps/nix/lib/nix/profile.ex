@@ -1,4 +1,9 @@
 defmodule Nix.Profile do
+  @moduledoc """
+  Reads Nix profile generation links. System profile adapters resolve the running
+  configuration; managed profiles report each generation's immediate store target.
+  """
+
   @doc "Path to the currently running version of the profile"
   @callback current_path() :: String.t()
 
@@ -78,19 +83,40 @@ defmodule Nix.Profile do
       end
 
       def profiles(profile \\ profile_path()) do
-        parent = Path.dirname(profile)
-        profile_name = Path.basename(profile)
-        link_pattern = ~r/^#{Regex.escape(profile_name)}-\d+-link$/
-
-        File.ls!(parent)
-        |> Enum.filter(&Regex.match?(link_pattern, &1))
-        |> Enum.map(&Path.expand(&1, parent))
-        |> Enum.sort()
-        |> Enum.reverse()
-        |> Enum.map(&profile!/1)
+        {:ok, generations} = Nix.Profile.generations(profile, &profile/1)
+        generations
       end
 
       defoverridable(current_path: 0, tags: 0)
+    end
+  end
+
+  def generations(path, read_generation \\ &read_store_generation/1) do
+    parent = Path.dirname(path)
+    pattern = ~r/\A#{Regex.escape(Path.basename(path))}-[0-9]+-link\z/
+
+    with {:ok, files} <- File.ls(parent) do
+      files
+      |> Enum.filter(&Regex.match?(pattern, &1))
+      |> Enum.sort()
+      |> Enum.reduce_while({:ok, []}, fn file, {:ok, generations} ->
+        case read_generation.(Path.expand(file, parent)) do
+          {:ok, generation} -> {:cont, {:ok, [generation | generations]}}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+    else
+      {:error, _} = error -> error
+    end
+  end
+
+  defp read_store_generation(link) do
+    with {:ok, path} <- File.read_link(link),
+         {:ok, stat} <- File.lstat(link, time: :posix) do
+      {:ok,
+       %Nix.Profile.Generation{path: path, link: link, created: DateTime.from_unix!(stat.mtime)}}
+    else
+      {:error, _} = error -> error
     end
   end
 

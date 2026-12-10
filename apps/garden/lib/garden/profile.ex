@@ -241,8 +241,10 @@ defmodule Garden.Profile do
   defp collect_target(%{type: type, path: path, tags: tags})
        when SowerClient.Seed.profile_type?(type) do
     with {:ok, current} <- File.read_link(path),
-         {:ok, files} <- File.ls(Path.dirname(path)),
-         {:ok, generations} <- collect_generations(files, path, current) do
+         {:ok, generations} <- Nix.Profile.generations(path) do
+      current_link = Path.expand(current, Path.dirname(path))
+      generations = Enum.map(generations, &to_garden_seed_generation(&1, &1.link == current_link))
+
       {:ok, GardenSeedProfile.cast!(%{profile_path: path, tags: tags, generations: generations})}
     else
       {:error, :enoent} ->
@@ -264,32 +266,6 @@ defmodule Garden.Profile do
     {:error, :unknown_target_type}
   end
 
-  defp collect_generations(files, path, current) do
-    for file <- files, Regex.match?(~r/\Aprofile-[0-9]+-link\z/, file), reduce: {:ok, []} do
-      {:ok, acc} ->
-        link = Path.join(Path.dirname(path), file)
-
-        with {:ok, artifact} <- File.read_link(link),
-             {:ok, stat} <- File.lstat(link, time: :posix) do
-          generation =
-            GardenSeedGeneration.cast!(%{
-              path: artifact,
-              link: link,
-              created: stat.mtime |> DateTime.from_unix!() |> DateTime.to_iso8601(),
-              generation_number: extract_generation_number(link),
-              is_current: Path.expand(current, Path.dirname(path)) == link
-            })
-
-          {:ok, [generation | acc]}
-        else
-          {:error, _} = error -> error
-        end
-
-      error ->
-        error
-    end
-  end
-
   def collect_profile(module, profile_path) do
     if File.exists?(profile_path) do
       do_collect_profile(module, profile_path)
@@ -304,13 +280,13 @@ defmodule Garden.Profile do
 
     generations =
       state.profiles
-      |> Enum.map(&to_garden_seed_generation(&1, state.current.path))
+      |> Enum.map(&to_garden_seed_generation(&1, &1.path == state.current.path))
 
     generations =
       if Enum.any?(generations, &(&1.path == state.current.path)) do
         generations
       else
-        [to_garden_seed_generation(state.current, state.current.path) | generations]
+        [to_garden_seed_generation(state.current, true) | generations]
       end
 
     {:ok,
@@ -321,13 +297,13 @@ defmodule Garden.Profile do
      })}
   end
 
-  defp to_garden_seed_generation(%Nix.Profile.Generation{} = gen, current_path) do
+  defp to_garden_seed_generation(%Nix.Profile.Generation{} = gen, current?) do
     GardenSeedGeneration.cast!(%{
       path: gen.path,
       link: gen.link,
       created: DateTime.to_iso8601(gen.created),
       generation_number: extract_generation_number(gen.link),
-      is_current: gen.path == current_path
+      is_current: current?
     })
   end
 
