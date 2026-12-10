@@ -25,8 +25,7 @@ defmodule Nix.Build.JobsTest do
 
       for build <- result.results do
         assert build.status == :ok
-        assert build.store_path != nil
-        assert String.starts_with?(build.store_path, "/nix/store/")
+        assert Nix.store_path?(build.store_path)
       end
     end
 

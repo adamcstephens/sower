@@ -17,8 +17,7 @@ defmodule Nix.BuildTest do
 
       assert status == :ok
       assert build.eval == eval
-      assert build.store_path != nil
-      assert String.starts_with?(build.store_path, "/nix/store/")
+      assert Nix.store_path?(build.store_path)
       assert build.status == :ok
       assert %DateTime{} = build.start_time
       assert %DateTime{} = build.end_time

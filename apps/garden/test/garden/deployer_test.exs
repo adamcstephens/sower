@@ -9,6 +9,43 @@ defmodule Garden.DeployerTest do
   alias SowerClient.Orchestration.Subscription
   alias SowerClient.Seed
 
+  @current_system "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-current-system"
+  @new_system "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-new-system"
+
+  test "reboot detection follows non-store-object symlinks and stops at store objects" do
+    read_link = fn
+      "/nix/var/nix/profiles/system" -> {:ok, "/nix/store/profile-alias"}
+      "/nix/store/profile-alias" -> {:ok, @new_system}
+      "/run/current-system" -> {:ok, @new_system}
+      "/run/booted-system" -> {:ok, @new_system}
+    end
+
+    assert Deployer.detect_boot_critical_change_reason(read_link) == nil
+  end
+
+  test "reboot detection reports when the profile points to a different store object" do
+    read_link = fn
+      "/nix/var/nix/profiles/system" -> {:ok, @new_system}
+      "/run/current-system" -> {:ok, @current_system}
+      "/run/booted-system" -> {:ok, @current_system}
+    end
+
+    assert Deployer.detect_boot_critical_change_reason(read_link) == "system_changed"
+  end
+
+  test "reboot detection resolves links to descendants rather than treating them as store objects" do
+    descendant = @new_system <> "/profile"
+
+    read_link = fn
+      "/nix/var/nix/profiles/system" -> {:ok, descendant}
+      ^descendant -> {:ok, @current_system}
+      "/run/current-system" -> {:ok, @current_system}
+      "/run/booted-system" -> {:ok, @current_system}
+    end
+
+    assert Deployer.detect_boot_critical_change_reason(read_link) == nil
+  end
+
   describe "deployment_result/1" do
     test "returns :success when all seed activations succeed" do
       result = [{:ok, {:ok, ["ok"]}}, {:ok, {:ok, ["ok"]}}]
@@ -641,7 +678,7 @@ defmodule Garden.DeployerTest do
 
     test "explicit restart reboots even when system profile links have not changed" do
       assert run_reboot_deployment("restart", ["restart"], nil,
-               read_link_fun: fn _ -> {:ok, "/nix/store/current-system"} end
+               read_link_fun: fn _ -> {:ok, @current_system} end
              ) == :success
 
       assert_received {:activated, "boot"}
@@ -734,7 +771,7 @@ defmodule Garden.DeployerTest do
       assert_received {:rebooted, [reason: "system_changed"]}
 
       assert run_reboot_deployment(nil, ["restart"], subscription,
-               read_link_fun: fn _ -> {:ok, "/nix/store/current-system"} end
+               read_link_fun: fn _ -> {:ok, @current_system} end
              ) == :success
 
       assert_received {:activated, "boot"}
@@ -761,7 +798,7 @@ defmodule Garden.DeployerTest do
                    }
                  }
                end,
-               read_link_fun: fn _ -> {:ok, "/nix/store/current-system"} end
+               read_link_fun: fn _ -> {:ok, @current_system} end
              ) == :success
 
       assert_received {:activated, "boot"}
@@ -797,7 +834,7 @@ defmodule Garden.DeployerTest do
 
       assert run_reboot_deployment(nil, ["stage"], subscription,
                override: true,
-               read_link_fun: fn _ -> {:ok, "/nix/store/current-system"} end
+               read_link_fun: fn _ -> {:ok, @current_system} end
              ) == :success
 
       assert_received {:activated, "boot"}
@@ -924,8 +961,8 @@ defmodule Garden.DeployerTest do
         garden_config_fun: garden_config_fun,
         read_link_fun:
           Keyword.get(opts, :read_link_fun, fn
-            "/nix/var/nix/profiles/system" -> {:ok, "/nix/store/new-system"}
-            _ -> {:ok, "/nix/store/current-system"}
+            "/nix/var/nix/profiles/system" -> {:ok, @new_system}
+            _ -> {:ok, @current_system}
           end),
         reboot_fun: fn reboot_opts ->
           send(test_pid, {:rebooted, reboot_opts})

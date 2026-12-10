@@ -777,7 +777,7 @@ defmodule Garden.Deployer do
 
   defp resolve_symlink(path, read_link, visited) do
     cond do
-      String.starts_with?(path, "/nix/store/") ->
+      Nix.store_path?(path) ->
         {:ok, path}
 
       MapSet.member?(visited, path) ->

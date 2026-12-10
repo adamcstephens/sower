@@ -35,8 +35,8 @@ defmodule Nix.EvalTest do
 
       assert state.status == :ok
       assert is_map(state.output), "Expected leaf (derivation map), got: #{inspect(state.output)}"
-      assert Map.has_key?(state.output, "drvPath")
-      assert Map.has_key?(state.output, "storePath")
+      assert Nix.store_derivation?(state.output["drvPath"])
+      assert Nix.store_path?(state.output["storePath"])
     end
   end
 
@@ -67,8 +67,8 @@ defmodule Nix.EvalTest do
 
       assert state.status == :ok
       assert is_map(state.output), "Expected leaf (derivation map), got: #{inspect(state.output)}"
-      assert Map.has_key?(state.output, "drvPath")
-      assert Map.has_key?(state.output, "storePath")
+      assert Nix.store_derivation?(state.output["drvPath"])
+      assert Nix.store_path?(state.output["storePath"])
     end
 
     @tag :path
@@ -93,7 +93,7 @@ defmodule Nix.EvalTest do
 
       assert state.status == :ok
       assert is_map(state.output), "Expected leaf (derivation map), got: #{inspect(state.output)}"
-      assert Map.has_key?(state.output, "drvPath")
+      assert Nix.store_derivation?(state.output["drvPath"])
     end
   end
 
