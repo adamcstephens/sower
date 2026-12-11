@@ -8,9 +8,7 @@ defmodule Garden do
   @doc """
   Request a reload of the garden service.
 
-  This is a fire-and-forget operation that sets a flag. The reload will be
-  executed at the end of the current deployment (if one is in progress) or
-  can be checked manually via `take_pending_reload/0`.
+  The socket defers the service restart until current deployments finish.
 
   Invoked by the SIGHUP handler in `Garden.SignalHandler`, which is what
   systemd `ExecReload` sends.
@@ -18,9 +16,7 @@ defmodule Garden do
   def request_reload() do
     :persistent_term.put(:sower_pending_reload, true)
 
-    # The socket client only runs when an endpoint is configured; guard the send
-    # so reload (SIGHUP or admin socket) never crashes on a disconnected garden.
-    case Process.whereis(Garden.Socket) do
+    case Process.whereis(Socket) do
       nil -> :ok
       pid -> send(pid, :check_pending_reload)
     end

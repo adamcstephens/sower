@@ -18,6 +18,9 @@ enum Command {
     /// Handle a single activation request from a systemd-activated socket on stdin.
     Activator(commands::activator::ActivatorArgs),
 
+    #[command(hide = true)]
+    RetainProfile(commands::retention::LocalArgs),
+
     /// Build derivations from a Nix attribute or flake (forwards to the Elixir build CLI).
     Build(commands::build::BuildArgs),
 
@@ -69,6 +72,7 @@ fn invoked_as_activator() -> bool {
 fn run(command: Command) -> Result<()> {
     match command {
         Command::Activator(args) => commands::activator::run(args),
+        Command::RetainProfile(args) => commands::retention::local(args),
         Command::Build(args) => commands::build::run(args),
         Command::Deploy(args) => {
             init_default_tracing();

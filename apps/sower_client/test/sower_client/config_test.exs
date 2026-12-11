@@ -364,6 +364,46 @@ defmodule SowerClient.ConfigTest do
       refute Jason.encode!(config.subscriptions) =~ "worker@blue.service"
     end
 
+    test "only accepts positive integer generation counts on supported subscriptions" do
+      assert Config.load(skip_config_file: true, overrides: %{"retention" => %{}}).retention ==
+               %{}
+
+      for policy <- [
+            nil,
+            %{},
+            %{"keep_generations" => 0},
+            %{"keep_generations" => -1},
+            %{"keep_generations" => "3"},
+            %{"keep_generations" => 3.0}
+          ] do
+        assert_raise ArgumentError, ~r/retention.keep_generations/, fn ->
+          load_subscriptions(%{
+            "tool" => Map.put(profile_subscription("package"), "retention", policy)
+          })
+        end
+      end
+
+      for key <- ["schedule", "unused"] do
+        assert_raise ArgumentError, ~r/retention accepts only/, fn ->
+          policy = %{"keep_generations" => 3, key => nil}
+
+          load_subscriptions(%{
+            "tool" => Map.put(profile_subscription("package"), "retention", policy)
+          })
+        end
+      end
+
+      assert_raise ArgumentError, ~r/nix-darwin does not support retention/, fn ->
+        load_subscriptions(%{
+          "host" => %{
+            "seed_type" => "nix-darwin",
+            "seed_name" => "host",
+            "retention" => %{"keep_generations" => 3}
+          }
+        })
+      end
+    end
+
     test "rejects ambiguous or unsafe profile subscriptions" do
       sub = profile_subscription("package")
 

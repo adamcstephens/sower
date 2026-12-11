@@ -168,12 +168,10 @@ in
       path = [
         config.nix.package
         config.systemd.package
+        activatorCfg.package
       ]
       ++ lib.optionals (!activatorCfg.enable) [
         "/run/wrappers"
-      ]
-      ++ lib.optionals activatorCfg.enable [
-        activatorCfg.package
       ]
       ++ lib.optionals activatorCfg.network.enable [
         pkgs.iproute2
@@ -315,7 +313,7 @@ in
         users = [ "sower-garden" ];
         commands = [
           {
-            command = lib.getExe activatorCfg.package;
+            command = ''${activatorCfg.package}/bin/sower-activator ""'';
             options = [ "NOPASSWD" ];
           }
         ];

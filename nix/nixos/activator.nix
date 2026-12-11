@@ -42,6 +42,19 @@ in
         description = "Additional groups allowed to connect to the activator socket";
       };
 
+      retentionStateHomes = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = lib.mapAttrs' (_: hm: lib.nameValuePair hm.home.username hm.xdg.stateHome) (
+          config.home-manager.users or { }
+        );
+        description = ''
+          Authoritative XDG state home by local account for cross-user Home Manager
+          retention. NixOS-integrated Home Manager users are discovered automatically.
+          Configure standalone users explicitly. Unlisted or unknown users are skipped;
+          the activator drops privileges to the account before opening its profile.
+        '';
+      };
+
       debug = lib.mkOption {
         type = lib.types.bool;
         default = false;
@@ -94,6 +107,8 @@ in
 
   config = lib.mkMerge [
     (lib.mkIf cfg.enable {
+      environment.etc."sower/retention-state-homes.json".text = builtins.toJSON cfg.retentionStateHomes;
+
       systemd.sockets.sower-activator = {
         description = "Sower Activator Socket";
         wantedBy = [ "sockets.target" ];

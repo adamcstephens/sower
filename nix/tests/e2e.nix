@@ -32,6 +32,19 @@ let
   cacheSecretKey = pkgs.writeText "sower-e2e-cache-secret" "sower-e2e-cache:H5DCkmI4YSh4uZ0vZS9dG0or5AYtvHgzmNsg5mzHmshKogyFBJSHXjCkBkxOA4YFfmF33bfdkAX1NdIFiVFB2Q==";
 
   profileRoot = "/nix/var/nix/profiles/sower";
+  retentionFixtures = builtins.listToAttrs (
+    map
+      (name: {
+        inherit name;
+        value = pkgs.writeTextDir "marker" "retention-${name}";
+      })
+      [
+        "oldest"
+        "middle"
+        "newest"
+        "unmatched"
+      ]
+  );
 in
 testers.runNixOSTest {
   name = "sower";
@@ -362,7 +375,7 @@ testers.runNixOSTest {
     # for the system service (different state dir, hardening, and unit
     # config than the home-manager case).
     client =
-      { ... }:
+      { lib, ... }:
       {
         imports = [
           ../nixos/module.nix
@@ -370,24 +383,48 @@ testers.runNixOSTest {
 
         config = {
           boot.loader.grub.enable = false;
+          environment.systemPackages = [ pkgs.python3 ];
+          users.users.retention-user.isNormalUser = true;
+          virtualisation.additionalPaths = builtins.attrValues retentionFixtures;
+          virtualisation.writableStore = true;
 
           services.sower = {
             activator.package = activatorPkg;
+            activator.retentionStateHomes.retention-user = "/home/retention-user/.local/state";
 
             garden = {
               enable = true;
               package = gardenPkg;
-              # endpoint/access_token are required by config validation;
-              # this VM never actually reaches a server, the lifecycle test
-              # only cares that the BEAM starts and answers signals.
+              # This VM has no reachable Sower server.
               settings = {
                 endpoint = "http://localhost:1";
                 access_token = "dummy";
+                subscriptions = {
+                  retain-system = {
+                    seed_name = "offline-system";
+                    seed_type = "nixos";
+                    retention = {
+                      keep_generations = 3;
+                      schedule = "* * * * *";
+                    };
+                  };
+                  retain-home = {
+                    seed_name = "offline-home";
+                    seed_type = "home-manager";
+                    rules = [ "username=retention-user" ];
+                    retention = {
+                      keep_generations = 2;
+                      schedule = "* * * * *";
+                    };
+                  };
+                };
               };
             };
           };
-          # if garden fails to start, fail immediately
-          systemd.services.sower-garden.serviceConfig.Restart = "no";
+          systemd.services.sower-garden = {
+            wantedBy = lib.mkForce [ ];
+            serviceConfig.Restart = "no";
+          };
         };
       };
   };
@@ -823,6 +860,98 @@ testers.runNixOSTest {
           machine.systemctl(f"stop {unit}", user)
           status, _ = machine.systemctl(f"is-active {unit}", user)
           assert status != 0, f"{unit} still active after stop (user={user})"
+
+      with subtest("offline garden schedules system and cross-user profile retention"):
+          oldest = "${retentionFixtures.oldest}"
+          middle = "${retentionFixtures.middle}"
+          newest = "${retentionFixtures.newest}"
+          unmatched = "${retentionFixtures.unmatched}"
+
+          def retain(request):
+              request = {"id": "test", "keep": 2, **request}
+              script = "\n".join([
+                  "import json, socket",
+                  "with socket.socket(socket.AF_UNIX) as sock:",
+                  "    sock.settimeout(15)",
+                  "    sock.connect('/run/sower-activator/activator.sock')",
+                  f"    sock.sendall({(json.dumps(request) + chr(10)).encode()!r})",
+                  "    for line in sock.makefile('r'):",
+                  "        message = json.loads(line)",
+                  "        if message['type'] == 'complete':",
+                  "            print(line)",
+                  "            break",
+              ])
+              response = json.loads(client.succeed(
+                  f"runuser --user sower-garden -- python3 -c {shlex.quote(script)}"
+              ))
+              assert response["id"] == request["id"], response
+              return response["exit_code"]
+
+          client.wait_for_unit("sower-activator.socket")
+          system_profile = "/nix/var/nix/profiles/system"
+          running = client.succeed("readlink --canonicalize-existing /run/current-system").strip()
+          booted_link = client.succeed("readlink /run/booted-system").strip()
+          booted = client.succeed("readlink --canonicalize-existing /run/booted-system").strip()
+          client.succeed(
+              f"ln --symbolic {running} {system_profile}-9100-link"
+              f" && ln --symbolic --force --no-target-directory system-9100-link {system_profile}"
+              f" && ln --symbolic {oldest} {system_profile}-9102-link"
+              f" && ln --symbolic {middle} {system_profile}-9103-link"
+              f" && ln --symbolic {newest} {system_profile}-9104-link"
+          )
+          if booted != running:
+              client.succeed(f"ln --symbolic {booted} {system_profile}-9101-link")
+
+          client.succeed(f"ln --symbolic --force --no-target-directory {unmatched} /run/booted-system")
+          try:
+              assert retain({"type": "retain-nixos"}) != 0
+              for generation in (9100, 9102, 9103, 9104):
+                  client.succeed(f"test -L {system_profile}-{generation}-link")
+          finally:
+              client.succeed(
+                  f"ln --symbolic --force --no-target-directory {shlex.quote(booted_link)} /run/booted-system"
+              )
+
+          home_state = "/home/retention-user/.local/state/nix"
+          home_profiles = f"{home_state}/profiles"
+          home_profile = f"{home_profiles}/home-manager"
+          home_links = {
+              "home-manager-1-link": oldest,
+              "home-manager-2-link": middle,
+              "home-manager-3-link": newest,
+              "home-manager": "home-manager-1-link",
+          }
+
+          create_home = " && ".join([
+              f"mkdir --parents --mode=0755 {home_profiles}",
+              *(f"ln --symbolic {target} {home_profiles}/{link}" for link, target in home_links.items()),
+          ])
+          client.succeed(f"runuser --user retention-user -- sh -c {shlex.quote(create_home)}")
+          client.succeed(f"chown root:root {home_profiles}")
+          assert retain({"type": "retain-home-manager", "username": "retention-user"}) != 0
+          client.succeed(" && ".join(
+              f"test \"$(readlink {home_profiles}/{link})\" = {target}"
+              for link, target in home_links.items()
+          ))
+
+          client.succeed(f"chown retention-user {home_profiles} && chmod 0700 {home_profiles}")
+
+          client.systemctl("start sower-garden.service")
+          client.wait_for_unit("sower-garden.service")
+          client.wait_until_succeeds(
+              f"test ! -L {system_profile}-9102-link && test ! -L {home_profile}-2-link",
+              timeout=100,
+          )
+          client.succeed(
+              f"test \"$(readlink {system_profile})\" = system-9100-link"
+              f" && test -L {system_profile}-9100-link"
+              f" && test -L {system_profile}-9104-link"
+              f" && test \"$(readlink {home_profile})\" = home-manager-1-link"
+              f" && test -L {home_profile}-1-link && test -L {home_profile}-3-link"
+              f" && nix-store --check-validity {oldest} {middle} {newest} {unmatched}"
+          )
+          if booted != running:
+              client.succeed(f"test -L {system_profile}-9101-link")
 
       with subtest("nixos signal-driven lifecycle (distribution off)"):
           client.wait_for_unit("sower-garden.service")

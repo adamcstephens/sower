@@ -65,4 +65,45 @@ defmodule GardenTest do
     assert Application.fetch_env!(:garden, Garden.Socket)[:uri] ==
              URI.parse("ws://127.0.0.1:1/garden/websocket")
   end
+
+  @tag :tmp_dir
+  test "without a server connection, local retention survives restarts and drops removed policies",
+       %{
+         tmp_dir: root
+       } do
+    storage = Garden.Storage.read()
+    on_exit(fn -> Garden.Storage.write(storage) end)
+
+    config = %{
+      "endpoint" => "http://127.0.0.1:1",
+      "access_token" => "test-token",
+      "profiles_directory" => root,
+      "subscriptions" => %{
+        "tool" => %{
+          "seed_name" => "offline-tool",
+          "seed_type" => "package",
+          "rules" => ["system=x86_64-linux"],
+          "retention" => %{"keep_generations" => 3, "schedule" => "0 0 29 2 *"}
+        }
+      }
+    }
+
+    Garden.Config.load(config, skip_config_file: true)
+
+    assert capture_log(fn -> start_supervised!({Garden.Socket, []}) end) =~
+             "Initial connection failed"
+
+    start_supervised!(Garden.Scheduler)
+    assert Garden.Scheduler.find_job(:profile_retention)
+    Garden.Scheduler.refresh_subscriptions([])
+    assert Garden.Scheduler.find_job(:profile_retention)
+    stop_supervised!(Garden.Scheduler)
+    start_supervised!(Garden.Scheduler)
+    assert Garden.Scheduler.find_job(:profile_retention)
+
+    Garden.Config.load(%{config | "subscriptions" => %{}}, skip_config_file: true)
+    stop_supervised!(Garden.Scheduler)
+    start_supervised!(Garden.Scheduler)
+    refute Garden.Scheduler.find_job(:profile_retention)
+  end
 end

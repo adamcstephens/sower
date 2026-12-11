@@ -70,6 +70,33 @@ pub(super) fn run_with_network<R: BufRead>(
         return Ok(());
     }
 
+    if matches!(req.kind.as_str(), "retain-nixos" | "retain-home-manager") {
+        let result = (|| -> Result<()> {
+            anyhow::ensure!(!req.id.is_empty(), "missing request ID");
+            anyhow::ensure!(
+                req.path.is_empty() && req.mode.is_empty() && req.reason.is_empty(),
+                "retention does not accept caller-supplied paths or activation options"
+            );
+            let keep = req.keep.context("missing retention count")?;
+            match (req.kind.as_str(), req.username.as_deref()) {
+                ("retain-nixos", None) => crate::commands::retention::system(keep),
+                ("retain-home-manager", Some(name)) => {
+                    crate::commands::retention::home_manager(name, keep)
+                }
+                _ => Err(anyhow!("invalid retention target")),
+            }
+        })();
+        let code = match result {
+            Ok(()) => 0,
+            Err(e) => {
+                send(&Response::error(&req.id, format!("{e:#}")));
+                1
+            }
+        };
+        send(&Response::complete(&req.id, code));
+        return Ok(());
+    }
+
     tracing::info!(
         "Received request id={} type={} path={} mode={} reason={}",
         req.id,
@@ -169,6 +196,26 @@ fn validate_store_path(path: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_rejects_paths_and_ambiguous_accounts() {
+        for json in [
+            r#"{"id":"test","type":"retain-nixos","path":"/tmp/other","keep":1}"#,
+            r#"{"id":"test","type":"retain-nixos","username":"alice","keep":1}"#,
+            r#"{"id":"test","type":"retain-home-manager","path":"/tmp/other","username":"alice","keep":1}"#,
+            r#"{"id":"test","type":"retain-home-manager","keep":1}"#,
+        ] {
+            let writer = Arc::new(Mutex::new(Vec::new()));
+            run(json.as_bytes(), writer.clone(), &CallbackSlot::new()).unwrap();
+            let out = writer.lock().unwrap();
+            let responses = serde_json::Deserializer::from_slice(&out)
+                .into_iter::<Response>()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(matches!(responses[0].kind, ResponseType::Error));
+            assert_eq!(responses[1].exit_code, Some(1));
+        }
+    }
 
     #[test]
     fn rejects_legacy_services_request() {

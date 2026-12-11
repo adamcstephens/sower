@@ -22,6 +22,9 @@ defmodule SowerClient.Activator do
   3. For **home-manager** with mismatched username:
      Uses socket activation when available, otherwise returns
      `{:error, :username_mismatch}`.
+
+  Retention requests carry a count and, for Home Manager, an account name.
+  The privileged activator resolves the target; retention never sends a path.
   """
 
   use TypedStruct
@@ -38,6 +41,8 @@ defmodule SowerClient.Activator do
     field(:path, String.t())
     field(:mode, String.t())
     field(:reason, String.t())
+    field(:keep, pos_integer())
+    field(:username, String.t())
   end
 
   typedstruct module: Response do
@@ -79,6 +84,28 @@ defmodule SowerClient.Activator do
         Logger.debug("Socket not available, falling back to Port activation")
         activate_via_port(type, path, opts)
       end
+    end
+  end
+
+  @doc "Prunes a privileged profile through the authorized activator."
+  def retain(type, username, keep, socket_path)
+      when type in ["retain-nixos", "retain-home-manager"] and is_integer(keep) and keep > 0 do
+    request = %Request{id: generate_request_id(), type: type, username: username, keep: keep}
+
+    case connect(socket_path) do
+      {:ok, socket} ->
+        try do
+          with :ok <- send_request(socket, request) do
+            receive_responses(socket, request.id, fn _line -> :ok end)
+          else
+            {:error, _} = error -> error
+          end
+        after
+          :gen_tcp.close(socket)
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -272,6 +299,8 @@ defmodule SowerClient.Activator do
       |> maybe_put("path", request.path)
       |> maybe_put("mode", request.mode)
       |> maybe_put("reason", request.reason)
+      |> maybe_put("keep", request.keep)
+      |> maybe_put("username", request.username)
 
     Jason.encode!(map)
   end

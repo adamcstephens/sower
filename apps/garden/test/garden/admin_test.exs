@@ -33,11 +33,7 @@ defmodule Garden.AdminTest do
       assert Garden.take_pending_reload() == true
     end
 
-    test "status reports the garden version without a configured server endpoint" do
-      config = Garden.Config.get()
-      on_exit(fn -> Application.put_env(:garden, :config, config) end)
-      Application.put_env(:garden, :config, %SowerClient.Config{endpoint: nil})
-
+    test "status reports the garden version while disconnected" do
       assert {:status, %StatusReport{} = report} = Garden.Admin.handle(%Status{})
       assert report.version == to_string(Application.spec(:garden, :vsn))
       assert report.active_deployments == []

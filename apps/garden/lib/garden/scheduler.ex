@@ -1,11 +1,81 @@
 defmodule Garden.Scheduler do
-  @moduledoc "Schedules garden subscription requests under their scheduled deployment policy."
-
   use Quantum, otp_app: :garden
+
+  @moduledoc """
+  Schedules registered subscription deployments and local profile maintenance.
+
+  Retention uses the union of schedules for each target in the garden's local
+  timezone. It starts on the next minute, independently of socket registration.
+  """
 
   require Logger
 
   @sub_prefix "subsched_"
+
+  @impl Quantum
+  def init(opts) do
+    case Garden.Config.retention_jobs(Garden.Config.get()) do
+      {:ok, [_ | _] = jobs} ->
+        job =
+          new_job(
+            name: :profile_retention,
+            schedule: Crontab.CronExpression.Parser.parse!("* * * * *"),
+            timezone: :utc,
+            run_strategy: Quantum.RunStrategy.Local,
+            overlap: false,
+            task: retention_task(jobs, Keyword.fetch!(opts, :timezone))
+          )
+
+        Keyword.update!(opts, :jobs, &[job | &1])
+
+      {:error, reason} ->
+        raise ArgumentError, "Invalid retention configuration: #{reason}"
+
+      {:ok, []} ->
+        opts
+    end
+  end
+
+  def retention_task(jobs, timezone, opts \\ []) do
+    timezone = if timezone == :utc, do: "Etc/UTC", else: timezone
+    now = Keyword.get(opts, :now, &DateTime.utc_now/0)
+    prune = Keyword.get(opts, :prune, &Garden.Retention.prune/2)
+
+    plans =
+      Enum.group_by(jobs, fn {target, count, _} -> {target, count} end, fn {_, _, cron} ->
+        Crontab.CronExpression.Parser.parse!(cron)
+      end)
+
+    # Quantum can replay missed ticks. Its task receives no scheduled time.
+    last_tick = :atomics.new(1, [])
+    :atomics.put(last_tick, 1, div(DateTime.to_unix(now.()), 60))
+
+    fn ->
+      utc = now.()
+      minute = div(DateTime.to_unix(utc), 60)
+
+      if minute > :atomics.get(last_tick, 1) do
+        :atomics.put(last_tick, 1, minute)
+        local = DateTime.shift_zone!(utc, timezone)
+
+        Enum.each(plans, fn {{target, count}, schedules} ->
+          if Enum.any?(schedules, &Crontab.DateChecker.matches_date?(&1, local)) do
+            case prune.(target, count) do
+              :ok ->
+                :ok
+
+              {:error, reason} ->
+                Logger.warning(
+                  msg: "Profile retention failed",
+                  target: inspect(target),
+                  reason: inspect(reason)
+                )
+            end
+          end
+        end)
+      end
+    end
+  end
 
   def refresh_subscriptions(subscriptions) do
     existing_jobs =
@@ -178,10 +248,10 @@ defmodule Garden.Scheduler do
          {tz, 0} <- System.cmd(timedatectl, ["show", "--property=Timezone", "--value"]) do
       String.trim(tz)
     else
-      {error, 1} ->
-        Logger.error(
-          msg: "Failed to run timedatectl to get tz, falling back to UTC",
-          error: error
+      failure ->
+        Logger.warning(
+          msg: "Could not determine scheduler timezone, falling back to UTC",
+          reason: inspect(failure)
         )
 
         :utc
