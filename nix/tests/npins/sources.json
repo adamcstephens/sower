@@ -9,9 +9,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "3b8140d21fa0a70b1b38c2ed29853dfe686234a6",
-      "url": "https://github.com/nix-community/home-manager/archive/3b8140d21fa0a70b1b38c2ed29853dfe686234a6.tar.gz",
-      "hash": "sha256-Tp4Kh4R7ID1f2mMCDlb2PiFQ/DZZsnXB2u2juWN+TT4="
+      "revision": "24e60be4c1e46ad242ef55631be1eabcb5f4065e",
+      "url": "https://github.com/nix-community/home-manager/archive/24e60be4c1e46ad242ef55631be1eabcb5f4065e.tar.gz",
+      "hash": "sha256-QaGnMLLsQ5OAAZmbvCPVN3gzJbgQKctlXnc/ObujPvY="
     }
   },
   "version": 8
