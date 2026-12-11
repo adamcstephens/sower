@@ -882,7 +882,8 @@ testers.runNixOSTest {
                   "            break",
               ])
               response = json.loads(client.succeed(
-                  f"runuser --user sower-garden -- python3 -c {shlex.quote(script)}"
+                  "runuser --user sower-garden --group sower-garden"
+                  f" --supp-group sower-activator -- python3 -c {shlex.quote(script)}"
               ))
               assert response["id"] == request["id"], response
               return response["exit_code"]
