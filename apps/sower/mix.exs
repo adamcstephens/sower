@@ -27,7 +27,8 @@ defmodule Sower.MixProject do
 
   defp deps do
     [
-      {:argon2_elixir, "~> 4.1.0"},
+      # override can be removed after https://github.com/dwyl/fields/commit/cf593f95a733a207ca10b1cf2698dde9f176083a is in a release
+      {:argon2_elixir, "~> 5.0.0", override: true},
       {:bandit, "~> 1.0"},
       {:boruta, "~> 2.3"},
       {:fields, "~> 2.12"},
