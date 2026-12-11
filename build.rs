@@ -12,9 +12,9 @@ fn main() {
         .remove("204");
     let spec = serde_json::from_value(spec).expect("invalid codegen OpenAPI");
 
-    let tokens = progenitor::Generator::default()
-        .generate_tokens(&spec)
+    let generator = progenitor::Generator::build(&progenitor::GenerationSettings::default(), &spec)
         .expect("progenitor codegen failed");
+    let tokens = generator.generate_sdk().into_stream();
     let ast = syn::parse2(tokens).expect("parsing generated tokens failed");
     let content = prettyplease::unparse(&ast);
 

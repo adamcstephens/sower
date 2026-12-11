@@ -17,7 +17,7 @@ chrono = { version = "0.4", default-features = false, features = ["serde"] }
 comfy-table = { version = "8.0.1", default-features = false, features = ["custom_styling"] }
 console = "0.16"
 futures = "0.3"
-progenitor-client = "0.16"
+progenitor-client = "0.17"
 reqwest = { version = "0.13", default-features = false, features = [
   "json",
   "rustls",
@@ -32,7 +32,7 @@ tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter"] }
 time = { version = "0.3.47", features = ["formatting"] }
 
 [build-dependencies]
-progenitor = "0.16"
+progenitor = "0.17"
 prettyplease = "0.3"
 syn = "3.0"
 serde_json = "1"
