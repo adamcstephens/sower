@@ -23,6 +23,37 @@ defmodule SowerWeb.GardenLive.ShowTest do
     %{garden: garden, subscription: subscription, seed: seed}
   end
 
+  test "shows progress until the garden is deleted", %{conn: conn, user: user} do
+    %{garden: garden} = create_garden_with_subscription(user)
+    {:ok, view, _html} = live(conn, ~p"/gardens/#{garden}")
+
+    view
+    |> element(~s(button[data-confirm][phx-disable-with="Deleting..."]), "Delete")
+    |> render_click()
+
+    assert_redirect(view, ~p"/gardens")
+    assert is_nil(Sower.Orchestration.get_garden_sid(garden.sid))
+  end
+
+  test "leaving the page while deletion is pending does not cancel it", %{conn: conn, user: user} do
+    %{garden: garden} = create_garden_with_subscription(user)
+    {:ok, view, _html} = live(conn, ~p"/gardens/#{garden}")
+
+    ref =
+      Sower.Repo.checkout(fn ->
+        view |> element("button", "Delete") |> render_click()
+        assert has_element?(view, "button[disabled]", "Deleting...")
+        task = :sys.get_state(view.pid).socket.assigns.delete_task
+        ref = Process.monitor(task.pid)
+        Process.flag(:trap_exit, true)
+        GenServer.stop(view.pid, {:shutdown, :left})
+        ref
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, _, :normal}, 1000
+    assert is_nil(Sower.Orchestration.get_garden_sid(garden.sid))
+  end
+
   test "shows deploy button when subscription has matching seed", %{conn: conn, user: user} do
     %{garden: garden} = create_garden_with_subscription(user)
 

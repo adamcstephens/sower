@@ -1,4 +1,9 @@
 defmodule SowerWeb.GardenLive.Show do
+  @moduledoc """
+  Displays a garden and its deployments. Deletion runs under the application
+  supervisor so leaving the page does not cancel it.
+  """
+
   use SowerWeb, :live_view
 
   alias Phoenix.Socket.Broadcast
@@ -11,7 +16,7 @@ defmodule SowerWeb.GardenLive.Show do
       Phoenix.PubSub.subscribe(Sower.PubSub, "garden:presence")
     end
 
-    {:ok, add_online_status(socket)}
+    {:ok, socket |> add_online_status() |> assign(:delete_task, nil)}
   end
 
   @impl true
@@ -92,12 +97,42 @@ defmodule SowerWeb.GardenLive.Show do
     {:noreply, assign(socket, :garden, garden)}
   end
 
-  @impl true
-  def handle_event("delete", %{"id" => id}, socket) do
-    garden = Orchestration.get_garden!(id)
-    {:ok, _} = Orchestration.delete_garden(garden)
+  def handle_info({ref, result}, %{assigns: %{delete_task: %Task{ref: ref}}} = socket) do
+    Process.demonitor(ref, [:flush])
 
-    {:noreply, push_navigate(socket, to: ~p"/gardens")}
+    case result do
+      {:ok, _garden} -> {:noreply, push_navigate(socket, to: ~p"/gardens")}
+      {:error, _reason} -> delete_failed(socket)
+    end
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _, _},
+        %{assigns: %{delete_task: %Task{ref: ref}}} = socket
+      ) do
+    delete_failed(socket)
+  end
+
+  defp delete_failed(socket) do
+    {:noreply,
+     socket |> assign(:delete_task, nil) |> put_flash(:error, "Could not delete garden")}
+  end
+
+  @impl true
+  def handle_event("delete", _, %{assigns: %{delete_task: %Task{}}} = socket) do
+    {:noreply, socket}
+  end
+
+  def handle_event("delete", _, socket) do
+    %{id: id, org_id: org_id} = socket.assigns.garden
+
+    task =
+      Task.Supervisor.async_nolink(Sower.TaskSupervisor, fn ->
+        Sower.Repo.put_org_id(org_id)
+        id |> Orchestration.get_garden!() |> Orchestration.delete_garden()
+      end)
+
+    {:noreply, assign(socket, :delete_task, task)}
   end
 
   def handle_event("deploy_subscription", %{"subscription_sid" => sub_sid}, socket) do

@@ -11,12 +11,15 @@
       <span>Garden: {@garden.name}</span>
     </div>
     <:actions>
-      <.link
-        phx-click={JS.push("delete", value: %{id: @garden.id})}
+      <.button
+        variant={:danger}
+        phx-click="delete"
+        phx-disable-with="Deleting..."
+        disabled={@delete_task != nil}
         data-confirm="Are you sure?"
       >
-        <.button variant={:danger}>Delete</.button>
-      </.link>
+        {if @delete_task, do: "Deleting...", else: "Delete"}
+      </.button>
     </:actions>
   </.header>
 
