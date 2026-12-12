@@ -19,7 +19,7 @@ defmodule Garden.Retention do
     if Garden.Config.get().systemd_scope == "user" do
       with {:ok, user} <- command("id", ["-un"]),
            true <- is_nil(username) or username == user,
-           {:ok, state} <- owner_state_home(user) do
+           {:ok, state} <- owner_state_home() do
         local(Path.join(state, "nix/profiles/home-manager"), count)
       else
         false -> {:error, :home_manager_owner_mismatch}
@@ -32,14 +32,11 @@ defmodule Garden.Retention do
     end
   end
 
-  defp owner_state_home(user) do
+  defp owner_state_home do
     case System.get_env("XDG_STATE_HOME") do
       state when state in [nil, ""] ->
-        with {:ok, entry} <- command("getent", ["--", "passwd", user]),
-             [^user, _, _, _, _, "/" <> _ = home, _] <- String.split(entry, ":") do
-          {:ok, Path.join(home, ".local/state")}
-        else
-          {:error, _} = error -> error
+        case System.user_home() do
+          "/" <> _ = home -> {:ok, Path.join(home, ".local/state")}
           _ -> {:error, :unknown_state_home}
         end
 
