@@ -1,8 +1,18 @@
 use serde::{Deserialize, Serialize};
 
+fn present_operation<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(de).map(Some)
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Request {
     pub id: String,
+    #[serde(
+        default,
+        deserialize_with = "present_operation",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub operation: Option<String>,
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default)]

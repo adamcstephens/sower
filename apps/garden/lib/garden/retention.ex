@@ -12,7 +12,7 @@ defmodule Garden.Retention do
   end
 
   def prune(:nixos, count) do
-    privileged("retain-nixos", nil, count)
+    privileged("nixos", nil, count)
   end
 
   def prune({:home_manager, username}, count) do
@@ -28,7 +28,7 @@ defmodule Garden.Retention do
     else
       if is_nil(username),
         do: {:error, :missing_home_manager_username},
-        else: privileged("retain-home-manager", username, count)
+        else: privileged("home-manager", username, count)
     end
   end
 
@@ -57,7 +57,7 @@ defmodule Garden.Retention do
   end
 
   defp local(profile, count) do
-    case command("sower", ["retain-profile", profile, Integer.to_string(count)]) do
+    case command("sower", ["internal", "retain-profile", profile, Integer.to_string(count)]) do
       {:ok, _} -> :ok
       {:error, _} = error -> error
     end

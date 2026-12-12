@@ -187,6 +187,7 @@ fn deploy_sudo(args: &DeployArgs) -> Result<()> {
     let endpoint = args.connection.endpoint()?;
     let mut request = Request {
         id: "sudo-deploy".to_owned(),
+        operation: None,
         kind: prepared.seed_type.as_str().to_owned(),
         path: prepared.artifact,
         mode: if action == DeployAction::Restart {

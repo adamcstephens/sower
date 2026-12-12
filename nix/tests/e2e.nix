@@ -867,26 +867,33 @@ testers.runNixOSTest {
           newest = "${retentionFixtures.newest}"
           unmatched = "${retentionFixtures.unmatched}"
 
-          def retain(request):
-              request = {"id": "test", "keep": 2, **request}
+          def assert_retain_rejected(request, expected_error):
+              request = {"id": "test", "operation": "retain", "keep": 2, **request}
               script = "\n".join([
                   "import json, socket",
                   "with socket.socket(socket.AF_UNIX) as sock:",
                   "    sock.settimeout(15)",
                   "    sock.connect('/run/sower-activator/activator.sock')",
                   f"    sock.sendall({(json.dumps(request) + chr(10)).encode()!r})",
+                  "    messages = []",
                   "    for line in sock.makefile('r'):",
                   "        message = json.loads(line)",
+                  "        messages.append(message)",
                   "        if message['type'] == 'complete':",
-                  "            print(line)",
                   "            break",
+                  "    print(json.dumps(messages))",
               ])
-              response = json.loads(client.succeed(
+              messages = json.loads(client.succeed(
                   "runuser --user sower-garden --group sower-garden"
                   f" --supp-group sower-activator -- python3 -c {shlex.quote(script)}"
               ))
-              assert response["id"] == request["id"], response
-              return response["exit_code"]
+              assert messages and all(message["id"] == request["id"] for message in messages), messages
+              complete = messages[-1]
+              assert complete["type"] == "complete" and complete["exit_code"] != 0, messages
+              assert any(
+                  message["type"] == "error" and expected_error in message["data"]
+                  for message in messages[:-1]
+              ), messages
 
           client.wait_for_unit("sower-activator.socket")
           system_profile = "/nix/var/nix/profiles/system"
@@ -905,7 +912,7 @@ testers.runNixOSTest {
 
           client.succeed(f"ln --symbolic --force --no-target-directory {unmatched} /run/booted-system")
           try:
-              assert retain({"type": "retain-nixos"}) != 0
+              assert_retain_rejected({"type": "nixos"}, "/run/booted-system has no matching generation")
               for generation in (9100, 9102, 9103, 9104):
                   client.succeed(f"test -L {system_profile}-{generation}-link")
           finally:
@@ -929,7 +936,10 @@ testers.runNixOSTest {
           ])
           client.succeed(f"runuser --user retention-user -- sh -c {shlex.quote(create_home)}")
           client.succeed(f"chown root:root {home_profiles}")
-          assert retain({"type": "retain-home-manager", "username": "retention-user"}) != 0
+          assert_retain_rejected(
+              {"type": "home-manager", "username": "retention-user"},
+              f"cannot unlink {home_profile}-2-link",
+          )
           client.succeed(" && ".join(
               f"test \"$(readlink {home_profiles}/{link})\" = {target}"
               for link, target in home_links.items()

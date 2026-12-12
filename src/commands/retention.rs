@@ -73,7 +73,7 @@ pub fn home_manager(username: &str, keep: NonZeroUsize, mapping: &Path) -> Resul
         .env_clear()
         .env("HOME", fields[5])
         .env("USER", username)
-        .arg("retain-profile")
+        .args(["internal", "retain-profile"])
         .arg(state.join("nix/profiles/home-manager"))
         .arg(keep.to_string())
         .output()?;

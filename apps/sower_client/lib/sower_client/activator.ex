@@ -23,8 +23,8 @@ defmodule SowerClient.Activator do
      Uses socket activation when available, otherwise returns
      `{:error, :username_mismatch}`.
 
-  Retention requests carry a count and, for Home Manager, an account name.
-  The privileged activator resolves the target; retention never sends a path.
+  Retention sets `operation` to `retain` and reuses the activation target `type`.
+  It sends a count and, for Home Manager, an account name, never a path.
   """
 
   use TypedStruct
@@ -36,8 +36,10 @@ defmodule SowerClient.Activator do
   @recv_timeout 300_000
 
   typedstruct module: Request do
+    @moduledoc "Request fields shared by the activator transports; absent fields are omitted from JSON."
     field(:id, String.t(), enforce: true)
     field(:type, String.t(), enforce: true)
+    field(:operation, String.t())
     field(:path, String.t())
     field(:mode, String.t())
     field(:reason, String.t())
@@ -89,8 +91,16 @@ defmodule SowerClient.Activator do
 
   @doc "Prunes a privileged profile through the authorized activator."
   def retain(type, username, keep, socket_path)
-      when type in ["retain-nixos", "retain-home-manager"] and is_integer(keep) and keep > 0 do
-    request = %Request{id: generate_request_id(), type: type, username: username, keep: keep}
+      when is_integer(keep) and keep > 0 and
+             ((type == "nixos" and is_nil(username)) or
+                (type == "home-manager" and is_binary(username))) do
+    request = %Request{
+      id: generate_request_id(),
+      operation: "retain",
+      type: type,
+      username: username,
+      keep: keep
+    }
 
     case connect(socket_path) do
       {:ok, socket} ->
@@ -296,6 +306,7 @@ defmodule SowerClient.Activator do
         "id" => request.id,
         "type" => request.type
       }
+      |> maybe_put("operation", request.operation)
       |> maybe_put("path", request.path)
       |> maybe_put("mode", request.mode)
       |> maybe_put("reason", request.reason)

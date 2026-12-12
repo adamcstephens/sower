@@ -38,7 +38,15 @@ pub(super) fn handle_request<R: BufRead>(
         }
     };
 
-    if req.kind == "network" {
+    if req.operation.is_none() && (req.keep.is_some() || req.username.is_some()) {
+        send(&Response::error(
+            &req.id,
+            "retention fields require operation retain",
+        ));
+        send(&Response::complete(&req.id, 1));
+        return Ok(());
+    }
+    if req.operation.is_none() && req.kind == "network" {
         let result = (|| -> Result<Option<String>> {
             if req.id.is_empty() {
                 return Err(anyhow!("missing request ID"));
@@ -71,17 +79,23 @@ pub(super) fn handle_request<R: BufRead>(
         return Ok(());
     }
 
-    if matches!(req.kind.as_str(), "retain-nixos" | "retain-home-manager") {
+    if let Some(operation) = req.operation.as_deref() {
         let result = (|| -> Result<()> {
+            anyhow::ensure!(operation == "retain", "invalid operation: {operation}");
             anyhow::ensure!(!req.id.is_empty(), "missing request ID");
             anyhow::ensure!(
-                req.path.is_empty() && req.mode.is_empty() && req.reason.is_empty(),
-                "retention does not accept caller-supplied paths or activation options"
+                req.path.is_empty()
+                    && req.mode.is_empty()
+                    && req.reason.is_empty()
+                    && req.network_action.is_none()
+                    && req.execution_id.is_none()
+                    && req.lease.is_none(),
+                "retention does not accept caller-supplied paths, activation or network options"
             );
             let keep = req.keep.context("missing retention count")?;
             match (req.kind.as_str(), req.username.as_deref()) {
-                ("retain-nixos", None) => crate::commands::retention::system(keep),
-                ("retain-home-manager", Some(name)) => {
+                (SEED_NIXOS, None) => crate::commands::retention::system(keep),
+                (SEED_HOME_MANAGER, Some(name)) if !name.is_empty() => {
                     let homes = retention_state_homes
                         .context("socket activator has no configured Home Manager state homes")?;
                     crate::commands::retention::home_manager(name, keep, homes)
@@ -201,12 +215,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn activation_wire_omits_operation_and_rejects_explicit_null() {
+        let activation =
+            br#"{"id":"test","type":"nixos","path":"/nix/store/example","mode":"switch"}"#;
+        let request = read_request(&mut &activation[..]).unwrap();
+        assert!(request.operation.is_none());
+        assert!(
+            serde_json::to_value(request)
+                .unwrap()
+                .get("operation")
+                .is_none()
+        );
+        let null_operation = br#"{"id":"test","operation":null,"type":"nixos","path":"/nix/store/example","mode":"switch"}"#;
+        assert!(read_request(&mut &null_operation[..]).is_err());
+    }
+
+    #[test]
     fn retention_rejects_paths_and_ambiguous_accounts() {
         for json in [
-            r#"{"id":"test","type":"retain-nixos","path":"/tmp/other","keep":1}"#,
-            r#"{"id":"test","type":"retain-nixos","username":"alice","keep":1}"#,
-            r#"{"id":"test","type":"retain-home-manager","path":"/tmp/other","username":"alice","keep":1}"#,
-            r#"{"id":"test","type":"retain-home-manager","keep":1}"#,
+            r#"{"id":"test","operation":"retain","type":"nixos","path":"/tmp/other","keep":1}"#,
+            r#"{"id":"test","operation":"retain","type":"nixos","username":"alice","keep":1}"#,
+            r#"{"id":"test","operation":"retain","type":"home-manager","path":"/tmp/other","username":"alice","keep":1}"#,
+            r#"{"id":"test","operation":"retain","type":"home-manager","keep":1}"#,
+            r#"{"id":"test","operation":"retain","type":"network","network_action":"allocate","keep":1}"#,
+            r#"{"id":"test","operation":"retain","type":"package","keep":1}"#,
+            r#"{"id":"test","operation":"unknown","type":"home-manager","path":"/nix/store/example"}"#,
+            r#"{"id":"test","type":"nixos","keep":1,"mode":"switch","path":"/nix/store/example"}"#,
         ] {
             let writer = Arc::new(Mutex::new(Vec::new()));
             run(json.as_bytes(), writer.clone(), &CallbackSlot::new()).unwrap();
@@ -222,7 +256,7 @@ mod tests {
 
     #[test]
     fn home_manager_retention_requires_service_configuration() {
-        let input = br#"{"id":"hm","type":"retain-home-manager","username":"alice","keep":1}"#;
+        let input = br#"{"id":"hm","operation":"retain","type":"home-manager","username":"alice","keep":1}"#;
         let writer = Arc::new(Mutex::new(Vec::new()));
         run(&input[..], writer.clone(), &CallbackSlot::new()).unwrap();
         let out = writer.lock().unwrap();

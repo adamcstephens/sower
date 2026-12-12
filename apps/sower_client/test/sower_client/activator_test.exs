@@ -13,6 +13,7 @@ defmodule SowerClient.ActivatorTest do
           assert request["type"] == "nixos"
           assert request["path"] == "/nix/store/xyz"
           assert request["mode"] == "switch"
+          refute Map.has_key?(request, "operation")
 
           send_response(client_socket, %{id: request["id"], type: "output", data: "activating..."})
 
@@ -93,6 +94,36 @@ defmodule SowerClient.ActivatorTest do
                Activator.activate_via_socket("nixos", "/nix/store/xyz",
                  socket_path: "/nonexistent/socket"
                )
+    end
+  end
+
+  describe "retain/4" do
+    for {type, username} <- [{"nixos", nil}, {"home-manager", "alice"}] do
+      expected = %{"operation" => "retain", "type" => type, "keep" => 3}
+      expected = if username, do: Map.put(expected, "username", username), else: expected
+
+      test "sends a retain operation for #{type}" do
+        type = unquote(type)
+        username = unquote(username)
+        owner = self()
+
+        {socket_path, server_pid} =
+          start_mock_server(fn line, socket ->
+            request = Jason.decode!(line)
+            send(owner, {:request, request})
+            send_response(socket, %{id: request["id"], type: "complete", exit_code: 0})
+          end)
+
+        on_exit(fn ->
+          stop_mock_server(server_pid)
+          File.rm_rf!(Path.dirname(socket_path))
+        end)
+
+        assert {:ok, []} = Activator.retain(type, username, 3, socket_path)
+        assert_received {:request, %{"id" => id} = request}
+        assert is_binary(id) and id != ""
+        assert Map.delete(request, "id") == unquote(Macro.escape(expected))
+      end
     end
   end
 
