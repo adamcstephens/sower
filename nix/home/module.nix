@@ -60,7 +60,7 @@ in
           freeformType = jsonType;
 
           options.endpoint = lib.mkOption {
-            type = lib.types.strMatching ".*[^[:space:]].*";
+            type = lib.types.str;
             description = "Sower server endpoint";
           };
 
