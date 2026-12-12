@@ -7,6 +7,9 @@
 let
   cfg = config.services.sower.activator;
   network = cfg.network;
+  retentionStateHomes = pkgs.writeText "sower-retention-state-homes.json" (
+    builtins.toJSON cfg.retentionStateHomes
+  );
   networkPolicy = pkgs.writeText "sower-network-policy.json" (
     builtins.toJSON {
       address_pool = network.addressPool;
@@ -107,8 +110,6 @@ in
 
   config = lib.mkMerge [
     (lib.mkIf cfg.enable {
-      environment.etc."sower/retention-state-homes.json".text = builtins.toJSON cfg.retentionStateHomes;
-
       systemd.sockets.sower-activator = {
         description = "Sower Activator Socket";
         wantedBy = [ "sockets.target" ];
@@ -128,6 +129,7 @@ in
 
       systemd.services."sower-activator@" = {
         description = "Sower Activator Service";
+        environment.SOWER_RETENTION_STATE_HOMES = "${retentionStateHomes}";
 
         path = [
           config.nix.package

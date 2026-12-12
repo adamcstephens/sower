@@ -17,14 +17,15 @@ pub(super) struct NetworkContext<'a> {
 }
 
 pub fn run<R: BufRead>(reader: R, writer: SharedWriter, slot: &CallbackSlot) -> Result<()> {
-    run_with_network(reader, writer, slot, None)
+    handle_request(reader, writer, slot, None, None)
 }
 
-pub(super) fn run_with_network<R: BufRead>(
+pub(super) fn handle_request<R: BufRead>(
     mut reader: R,
     writer: SharedWriter,
     slot: &CallbackSlot,
     network: Option<NetworkContext<'_>>,
+    retention_state_homes: Option<&std::path::Path>,
 ) -> Result<()> {
     let send = |resp: &Response| send_response(&writer, resp);
 
@@ -81,7 +82,9 @@ pub(super) fn run_with_network<R: BufRead>(
             match (req.kind.as_str(), req.username.as_deref()) {
                 ("retain-nixos", None) => crate::commands::retention::system(keep),
                 ("retain-home-manager", Some(name)) => {
-                    crate::commands::retention::home_manager(name, keep)
+                    let homes = retention_state_homes
+                        .context("socket activator has no configured Home Manager state homes")?;
+                    crate::commands::retention::home_manager(name, keep, homes)
                 }
                 _ => Err(anyhow!("invalid retention target")),
             }
@@ -215,6 +218,23 @@ mod tests {
             assert!(matches!(responses[0].kind, ResponseType::Error));
             assert_eq!(responses[1].exit_code, Some(1));
         }
+    }
+
+    #[test]
+    fn home_manager_retention_requires_service_configuration() {
+        let input = br#"{"id":"hm","type":"retain-home-manager","username":"alice","keep":1}"#;
+        let writer = Arc::new(Mutex::new(Vec::new()));
+        run(&input[..], writer.clone(), &CallbackSlot::new()).unwrap();
+        let out = writer.lock().unwrap();
+        let mut responses = serde_json::Deserializer::from_slice(&out).into_iter::<Response>();
+        let error = responses.next().unwrap().unwrap();
+        assert!(matches!(error.kind, ResponseType::Error));
+        assert!(
+            error
+                .data
+                .contains("no configured Home Manager state homes")
+        );
+        assert_eq!(responses.next().unwrap().unwrap().exit_code, Some(1));
     }
 
     #[test]

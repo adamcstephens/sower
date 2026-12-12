@@ -126,7 +126,14 @@ fn run_socket(
     } else {
         None
     };
-    handler::run_with_network(reader, writer, slot, network)
+    let homes = std::env::var_os("SOWER_RETENTION_STATE_HOMES");
+    handler::handle_request(
+        reader,
+        writer,
+        slot,
+        network,
+        homes.as_deref().map(std::path::Path::new),
+    )
 }
 
 fn run_pipe(slot: &log_tee::CallbackSlot) -> Result<()> {

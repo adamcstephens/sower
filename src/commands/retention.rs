@@ -38,11 +38,11 @@ pub fn system(keep: NonZeroUsize) -> Result<()> {
     )
 }
 
-pub fn home_manager(username: &str, keep: NonZeroUsize) -> Result<()> {
+pub fn home_manager(username: &str, keep: NonZeroUsize, mapping: &Path) -> Result<()> {
     let homes: BTreeMap<String, PathBuf> = serde_json::from_reader(
-        fs::File::open("/etc/sower/retention-state-homes.json")
-            .context("no configured Home Manager state homes")?,
-    )?;
+        fs::File::open(mapping).context("cannot open configured Home Manager state homes")?,
+    )
+    .context("cannot parse configured Home Manager state homes")?;
     let state = homes
         .get(username)
         .context("no configured state home for account")?;
