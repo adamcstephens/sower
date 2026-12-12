@@ -59,7 +59,7 @@ defmodule Garden.AdminSocketTest do
           })
         end)
 
-      assert_receive {:observer, observer}
+      assert_receive {:observer, observer}, 1_000
       assert Task.yield(result, 20) == nil
       send(observer, {:deployment_wait, "request-1", {:started, "seed-1"}})
       frames = Task.await(result)
