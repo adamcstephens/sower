@@ -1,6 +1,7 @@
 defmodule Garden.Config do
   @moduledoc """
   Loads garden configuration and stores WebSocket settings in application config.
+  Garden requires a server endpoint and access token, not a live connection.
 
   Proxy routing is resolved at boot or explicit configuration reload. Reconnects
   reuse those settings; malformed proxy configuration fails loading without
@@ -22,14 +23,8 @@ defmodule Garden.Config do
         skip_config_file: Keyword.get(opts, :skip_config_file, false)
       )
 
-    cfg =
-      if Keyword.get(opts, :validate, true) do
-        validate_required!(cfg)
-      else
-        cfg
-      end
-
-    cfg = process_side_effects(cfg)
+    validate_required!(cfg)
+    configure_socket!(cfg)
 
     Application.put_env(@app, :config, cfg)
     cfg
@@ -42,10 +37,11 @@ defmodule Garden.Config do
   end
 
   defp validate_required!(%SowerClient.Config{} = config) do
-    errors = []
+    errors =
+      if String.trim(config.endpoint || "") == "", do: ["endpoint is required"], else: []
 
     errors =
-      if config.endpoint && is_nil(config.access_token) do
+      if is_nil(config.access_token) do
         ["access_token is required" | errors]
       else
         errors
@@ -53,7 +49,7 @@ defmodule Garden.Config do
 
     case errors do
       [] ->
-        config
+        :ok
 
       _ ->
         Logger.error(msg: "Configuration validation failed", errors: errors)
@@ -61,52 +57,46 @@ defmodule Garden.Config do
     end
   end
 
-  defp process_side_effects(%SowerClient.Config{} = config) do
-    # Configure websocket client (only if endpoint is set)
-    if config.endpoint do
-      uri = URI.parse(config.endpoint)
+  defp configure_socket!(%SowerClient.Config{} = config) do
+    uri = URI.parse(config.endpoint)
 
-      uri =
-        Map.put(uri, :scheme, String.replace(uri.scheme, "http", "ws"))
-        |> Map.put(
-          :path,
-          case uri.path do
-            nil ->
-              "/garden/websocket"
+    uri =
+      Map.put(uri, :scheme, String.replace(uri.scheme, "http", "ws"))
+      |> Map.put(
+        :path,
+        case uri.path do
+          nil ->
+            "/garden/websocket"
 
-            p when is_binary(p) ->
-              if String.ends_with?(p, "garden/websocket") do
-                p
-              else
-                p <> "/garden/websocket"
-              end
-          end
+          p when is_binary(p) ->
+            if String.ends_with?(p, "garden/websocket") do
+              p
+            else
+              p <> "/garden/websocket"
+            end
+        end
+      )
+
+    socket_config =
+      Application.get_env(@app, Garden.Socket, [])
+      |> Keyword.put(:uri, uri)
+      |> Keyword.put(:reconnect_after_msec, Garden.Socket.Lifecycle.default_backoff())
+
+    mint_opts =
+      socket_config
+      |> Keyword.get(:mint_opts, [])
+      |> Keyword.put_new(:protocols, [:http1])
+
+    case SowerClient.Proxy.mint_options(uri, mint_opts) do
+      {:ok, mint_opts} ->
+        Application.put_env(
+          @app,
+          Garden.Socket,
+          Keyword.put(socket_config, :mint_opts, mint_opts)
         )
 
-      socket_config =
-        Application.get_env(@app, Garden.Socket, [])
-        |> Keyword.put(:uri, uri)
-        |> Keyword.put(:reconnect_after_msec, Garden.Socket.Lifecycle.default_backoff())
-
-      mint_opts =
-        socket_config
-        |> Keyword.get(:mint_opts, [])
-        |> Keyword.put_new(:protocols, [:http1])
-
-      case SowerClient.Proxy.mint_options(uri, mint_opts) do
-        {:ok, mint_opts} ->
-          Application.put_env(
-            @app,
-            Garden.Socket,
-            Keyword.put(socket_config, :mint_opts, mint_opts)
-          )
-
-        {:error, error} ->
-          raise error
-      end
+      {:error, error} ->
+        raise error
     end
-
-    # Expand state_directory path
-    %{config | state_directory: Path.expand(config.state_directory)}
   end
 end

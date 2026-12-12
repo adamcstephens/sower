@@ -41,8 +41,12 @@ if config_env() == :test do
       Path.join(System.tmp_dir!(), "vm-manager-test-#{System.unique_integer([:positive])}")
 
   if Code.loaded?(Garden.Config) do
+    Logger.put_module_level(Garden.Socket, :error)
+
     Garden.Config.load(
       %{
+        endpoint: "http://127.0.0.1:1",
+        access_token: "test-token",
         state_directory:
           Path.join(System.tmp_dir!(), "sower_test_#{System.system_time(:millisecond)}"),
         subscriptions: [
@@ -50,8 +54,7 @@ if config_env() == :test do
           %{name: "test1", seed_name: "test1", seed_type: "home-manager"}
         ]
       },
-      skip_config_file: true,
-      validate: false
+      skip_config_file: true
     )
   end
 

@@ -826,6 +826,10 @@ testers.runNixOSTest {
 
       with subtest("nixos signal-driven lifecycle (distribution off)"):
           client.wait_for_unit("sower-garden.service")
+          client.wait_until_succeeds(
+              "journalctl --unit=sower-garden.service --grep='Reconnect attempt failed'",
+              timeout=30,
+          )
           assert_lifecycle(client, "sower-garden.service")
 
       with subtest("home-manager signal-driven lifecycle (distribution off)"):

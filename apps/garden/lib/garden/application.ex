@@ -2,10 +2,9 @@ defmodule Garden.Application do
   # See https://hexdocs.pm/elixir/Application.html
   # for more information on OTP Applications
   @moduledoc """
-  Starts Garden's local services and, when an endpoint is configured, its client.
+  Starts Garden's local services, scheduler and server socket.
 
-  Storage, the task supervisor and admin socket run independently of the
-  scheduler and server socket, which require the configured endpoint.
+  The admin socket remains available while the server connection retries.
   """
 
   use Application
@@ -14,28 +13,14 @@ defmodule Garden.Application do
   def start(_type, _args) do
     Garden.SignalHandler.attach()
 
-    config = Garden.Config.get()
-
-    # Only start client-related processes if endpoint is configured
-    client_children =
-      if config && config.endpoint do
-        [
-          Garden.Scheduler,
-          {Garden.Socket, []}
-        ]
-      else
-        []
-      end
-
-    children =
-      [
-        {Garden.Storage, []},
-        {Task.Supervisor, name: Garden.TaskSupervisor},
-        # Admin socket starts unconditionally so admin commands work even when
-        # the garden has no endpoint / is disconnected.
-        {Garden.AdminSocket, []},
-        :systemd.ready()
-      ] ++ client_children
+    children = [
+      {Garden.Storage, []},
+      {Task.Supervisor, name: Garden.TaskSupervisor},
+      {Garden.AdminSocket, []},
+      :systemd.ready(),
+      Garden.Scheduler,
+      {Garden.Socket, []}
+    ]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options

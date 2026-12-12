@@ -99,6 +99,11 @@ in
         type = lib.types.submodule {
           freeformType = jsonType;
 
+          options.endpoint = lib.mkOption {
+            type = lib.types.strMatching ".*[^[:space:]].*";
+            description = "Sower server endpoint";
+          };
+
           options.subscriptions = subscriptions.option;
         };
         description = "Sower client (garden and cli) configuration file";
@@ -133,7 +138,7 @@ in
       }
     ];
 
-    environment.etc."sower/client.json".source = lib.mkIf (cfg.settings != null) jsonConfig;
+    environment.etc."sower/client.json".source = jsonConfig;
 
     environment.systemPackages = lib.optionals cfg.distribution [
       adminScript

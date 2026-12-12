@@ -59,6 +59,11 @@ in
         type = lib.types.submodule {
           freeformType = jsonType;
 
+          options.endpoint = lib.mkOption {
+            type = lib.types.strMatching ".*[^[:space:]].*";
+            description = "Sower server endpoint";
+          };
+
           options.subscriptions = subscriptions.option;
         };
         description = "Sower garden configuration file";
@@ -85,9 +90,7 @@ in
       {
         home.packages = [ cfg.package ];
 
-        xdg.configFile."sower/client.json".source = lib.mkIf (
-          cfg.settings != { subscriptions = { }; }
-        ) jsonConfig;
+        xdg.configFile."sower/client.json".source = jsonConfig;
       }
 
       (lib.mkIf pkgs.stdenv.hostPlatform.isLinux {

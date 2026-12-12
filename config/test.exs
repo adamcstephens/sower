@@ -30,8 +30,4 @@ config :sower, :database,
 
 config :fields, :encryption_keys, "UIFQeYN5EBgkXgK502I8mosh3vbEj3AE1rRwWJDysBk="
 
-config :garden, Garden.Socket,
-  uri: "ws://example.org/socket/websocket",
-  reconnect_after_msec: [200, 500, 1_000, 2_000]
-
 config :sower, Sower.Orchestration.StaleDeploymentFinalizer, interval_ms: 0

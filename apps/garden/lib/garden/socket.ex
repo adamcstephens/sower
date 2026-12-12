@@ -68,8 +68,8 @@ defmodule Garden.Socket do
   @doc """
   Read the inflight deployments, keyed by deployment sid.
 
-  Returns an empty map when the socket client is not running (e.g. a garden
-  configured without an endpoint), so admin status works while disconnected.
+  Returns an empty map when the socket process is unavailable, so admin status
+  works even while the socket is restarting.
   """
   def active_deployments do
     case GenServer.whereis(__MODULE__) do

@@ -568,7 +568,8 @@ let
     {:ok, handle} = VM.execute(durable, shell.("printf reconnect"))
     {:ok, %{code: 0}} = VM.await_command(handle)
     Garden.Config.load(%{"state_directory" => "/tmp/image-garden-state",
-      "admin_socket" => "/tmp/image-garden-admin.sock"}, skip_config_file: true)
+      "admin_socket" => "/tmp/image-garden-admin.sock",
+      "endpoint" => "http://127.0.0.1:1", "access_token" => "dummy"}, skip_config_file: true)
     {:ok, _} = Application.ensure_all_started(:garden)
     :ok = Application.stop(:garden)
     {:ok, after_garden} = VM.status(durable)
@@ -1064,6 +1065,7 @@ pkgs.testers.runNixOSTest {
       services.sower.garden = {
         enable = true;
         package = garden;
+        settings.endpoint = "http://127.0.0.1:1";
       };
       systemd.services.sower-garden = {
         wantedBy = lib.mkForce [ ];
