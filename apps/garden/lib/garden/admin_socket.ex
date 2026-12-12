@@ -6,8 +6,8 @@ defmodule Garden.AdminSocket do
   inverse of the activator, where the Rust CLI is the per-connection server
   spawned by systemd socket activation. The `sower` CLI connects, sends a single
   newline-delimited compact JSON request envelope, and streams reply frames back
-  (`ok`/`error` then a terminal `complete` carrying an exit code). Start-wait
-  commands stream per-seed progress until the bounded observation ends.
+  (`ok`/`error` then a terminal `complete` carrying an exit code). Deploy
+  commands stream structured per-seed progress until the bounded observation ends.
 
   Auth is SO_PEERCRED, mirroring the activator: a peer is authorized when its uid
   is root or the socket owner, or its gid matches the socket group. The listener
@@ -258,26 +258,23 @@ defmodule Garden.AdminSocket do
         monitor = Process.monitor(socket_pid)
         :ok = :inet.setopts(client, active: :once)
 
-        emit = fn kind, text ->
-          write_frame(client, %{"v" => 1, "id" => id, "kind" => to_string(kind), "data" => text})
+        emit = fn
+          :ok, progress -> write_frame(client, %{v: 1, id: id, kind: :ok, progress: progress})
+          :error, reason -> write_frame(client, %{v: 1, id: id, kind: :error, data: reason})
         end
 
         remaining = max(deadline - System.monotonic_time(:millisecond), 0)
-        exit_code = Garden.DeploymentWait.observe(request_id, sub, remaining, emit, command.wait)
+        exit_code = Garden.DeploymentWait.observe(request_id, remaining, emit, command.wait)
         Process.demonitor(monitor, [:flush])
         write_frame(client, complete_frame(id, exit_code))
 
       {:error, :unconfirmed} ->
         send_frames(client, id, :error, %{
-          "data" =>
-            "start unconfirmed #{Garden.DeploymentWait.request_identity(sub)}, deployment unavailable: submission interrupted or timed out; work may still run"
+          "data" => "Submission interrupted or timed out; work may still run."
         })
 
       {:error, reason} ->
-        send_frames(client, id, :error, %{
-          "data" =>
-            "failed-to-start #{Garden.DeploymentWait.request_identity(sub)}: #{inspect(reason)}"
-        })
+        send_frames(client, id, :error, %{"data" => submission_error(reason)})
     end
   end
 
@@ -292,6 +289,11 @@ defmodule Garden.AdminSocket do
 
   defp emit(client, {:reply_error, id, message}),
     do: send_frames(client, id, :error, %{"data" => message})
+
+  defp submission_error(:disconnected), do: "Garden is disconnected from the server."
+  defp submission_error(:not_running), do: "Garden is not connected to the server."
+  defp submission_error(reason) when is_binary(reason), do: reason
+  defp submission_error(reason), do: "Could not submit deployment: #{inspect(reason)}"
 
   defp send_frames(client, id, :ok, extra) do
     write_frame(client, Map.merge(%{"v" => 1, "id" => id, "kind" => "ok"}, extra))

@@ -1284,7 +1284,7 @@ defmodule Sower.OrchestrationTest do
   describe "request_deployment/1 force behavior" do
     import Sower.OrchestrationFixtures
 
-    test "non-force request skips duplicate successful deployment", %{organization: _org} do
+    test "duplicate requests distinguish active work from completed success" do
       garden = garden_fixture()
       _seed = seed_fixture(%{name: "retry-host", seed_type: "nixos"})
 
@@ -1311,6 +1311,21 @@ defmodule Sower.OrchestrationTest do
       assert {:ok, second_deployment} = Orchestration.request_deployment(second_request)
       assert second_deployment.skipped == true
       assert second_deployment.sid == first_deployment.sid
+      refute second_deployment.already_deployed
+
+      assert {:ok, _} =
+               Orchestration.record_deployment(
+                 SowerClient.Orchestration.DeploymentResult.cast!(%{
+                   request_id: first_deployment.request_id,
+                   deployment_sid: first_deployment.sid,
+                   result: :success,
+                   deployed_at: DateTime.to_iso8601(DateTime.utc_now())
+                 })
+               )
+
+      assert {:ok, completed} = Orchestration.request_deployment(second_request)
+      assert completed.skipped
+      assert completed.already_deployed
     end
 
     test "force request creates new deployment even when duplicate successful deployment exists",

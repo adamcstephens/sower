@@ -647,21 +647,22 @@ testers.runNixOSTest {
           )
           assert chr(27) + "]8;;" in pending_row
           feedback = server.succeed(f"sower garden trigger --socket {hm_socket}")
-          assert "enqueued 1 seeds" in feedback
-          assert "started testuser (home-manager)" in feedback
-          assert "testuser" in feedback and "home-manager" in feedback
-          assert hm_seed_sid in feedback
+          assert "testuser" in feedback and "deployed" in feedback.lower(), feedback
+          assert hm_seed_sid not in feedback and "dply_" not in feedback and "req_" not in feedback
+          assert chr(27) not in feedback
           server.wait_until_succeeds(
               "su -l testuser -c '"
               "journalctl --user --no-pager -u sower-garden"
               " --grep=Completed.activation'",
               timeout=15,
           )
+          # Local completion can precede the server recording the result.
+          server.wait_until_succeeds(
+              f"sower garden status --socket {hm_socket} | grep --fixed-strings 'pending deployments: none'",
+              timeout=30,
+          )
           feedback = server.succeed(f"sower garden trigger --socket {hm_socket}")
-          assert "no pending deployments" in feedback.lower()
-          assert "enqueued" not in feedback.lower()
-          status = server.succeed(f"sower garden status --socket {hm_socket}")
-          assert "pending deployments: none" in status
+          assert "no new deployments to start" in feedback.lower(), feedback
 
       with subtest("canonical wrappers are built, published, and register their targets"):
           # Stop consumers while publishing so absence cannot race a deployment.
@@ -788,13 +789,11 @@ testers.runNixOSTest {
                   f"sower seed --name fixture-{fixture} --type {seed_type} submit"
                   f" --path {shlex.quote(fixtures[fixture])} --tag system=${system}"
               )
-              feedback = server.succeed(trigger)
-              started = re.search(
-                  rf"started fixture-{fixture} \({seed_type}\), deployment (dply_[A-Za-z0-9_-]+)",
-                  feedback,
-              )
-              assert started, feedback
-              deployment = f"/deployments/{started[1]}"
+              feedback = server.succeed(trigger + " --verbose")
+              assert f"fixture-{fixture}" in feedback and "deployed" in feedback.lower(), feedback
+              deployment_id = re.search(r"dply_[A-Za-z0-9_-]+", feedback)
+              assert deployment_id, feedback
+              deployment = f"/deployments/{deployment_id[0]}"
               server.wait_until_succeeds(
                   api("GET", deployment)
                   + " | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)[\"state\"] != \"completed\")'",

@@ -2,195 +2,123 @@ defmodule Garden.DeploymentWaitTest do
   use ExUnit.Case, async: true
 
   alias SowerClient.Orchestration.Deployment
-  alias SowerClient.Orchestration.Subscription
 
-  test "waits for every matching seed worker, not acceptance or deployment receipt" do
+  test "waits for each accepted terminal result even after failure and server disconnect" do
     parent = self()
-    request = "request-1"
-    deployment = deployment(request)
+    task = Task.async(fn -> observe(parent) end)
+    event(task.pid, {:started, "a"})
+    event(task.pid, {:deployment, deployment()})
+    assert_receive {:ok, %{event: :started, sid: "a"}}
+    event(task.pid, {:failed, "a", "switch failed"})
+    event(task.pid, {:succeeded, "a"})
+    event(task.pid, :disconnected)
+    event(task.pid, {:succeeded, "unknown"})
+    send(task.pid, {:deployment_wait, "other", {:succeeded, "b"}})
+    assert_receive {:ok, %{event: :failed, sid: "a", reason: "switch failed"}}
+    refute Task.yield(task, 20)
+    event(task.pid, {:succeeded, "b"})
+    assert Task.await(task) == 1
+    assert_received {:ok, %{event: :succeeded, sid: "b"}}
+    refute_received {:ok, %{event: :succeeded, sid: "a"}}
+  end
 
-    waiter =
+  test "enqueue-only waits for the manifest, not the workers" do
+    parent = self()
+    task = Task.async(fn -> observe(parent, false) end)
+    event(task.pid, :accepted)
+    refute Task.yield(task, 20)
+    event(task.pid, {:deployment, deployment()})
+    assert Task.await(task) == 0
+
+    assert_received {:ok,
+                     %{event: :queued, deployment_id: "dep", seeds: [%{sid: "a"}, %{sid: "b"}]}}
+  end
+
+  test "previously successful and empty plans report current" do
+    for message <- [
+          :empty,
+          {:deployment, Map.merge(deployment(), %{skipped: true, already_deployed: true})}
+        ] do
+      event(self(), message)
+      assert observe(self()) == 0
+      assert_received {:ok, %{event: :current}}
+      refute_received {:ok, %{event: :queued}}
+    end
+  end
+
+  test "an in-flight duplicate or a legacy skip is not confirmed success" do
+    for flag <- [nil, false] do
+      event(
+        self(),
+        {:deployment, Map.merge(deployment(), %{skipped: true, already_deployed: flag})}
+      )
+
+      assert observe(self()) == 1
+      assert_received {:error, "Deployment already requested; completion could not be confirmed."}
+      refute_received {:ok, %{event: :current}}
+    end
+  end
+
+  test "an exited coordinator does not strand unresolved seeds" do
+    parent = self()
+
+    worker =
       spawn(fn ->
-        result =
-          Garden.DeploymentWait.observe(request, subscription(), 1000, fn kind, text ->
-            send(parent, {kind, text})
-            :ok
-          end)
-
-        send(parent, {:finished, result})
+        receive do
+          :stop -> :ok
+        end
       end)
 
-    send(waiter, {:deployment_wait, "other-request", {:started, "seed-a"}})
-    send(waiter, {:deployment_wait, request, :accepted})
-    send(waiter, {:deployment_wait, request, {:deployment, deployment}})
-    assert_receive {:ok, "enqueued 2 seeds"}
-    assert_receive {:ok, "enqueued host (nixos), deployment dep-1, seed seed-a"}
-    assert_receive {:ok, "enqueued user (home-manager), deployment dep-1, seed seed-b"}
-    refute_receive {:finished, _}, 20
-    send(waiter, {:deployment_wait, request, {:started, "seed-a"}})
-    assert_receive {:ok, "started host (nixos), deployment dep-1"}
-    refute_receive {:finished, _}, 20
-    send(waiter, {:deployment_wait, request, {:started, "seed-b"}})
-    assert_receive {:ok, "started user (home-manager), deployment dep-1"}
-    assert_receive {:finished, 0}
+    task = Task.async(fn -> observe(parent) end)
+    event(task.pid, {:deployment, deployment()})
+    event(task.pid, {:running, worker})
+    event(task.pid, {:succeeded, "a"})
+    assert_receive {:ok, %{event: :succeeded, sid: "a"}}
+    Process.exit(worker, :kill)
+    assert Task.await(task) == 1
+    assert_received {:error, "Deployment ended before all seed results were confirmed: killed"}
   end
 
-  test "timeout reports every unconfirmed seed and does not claim failed execution" do
-    send(self(), {:deployment_wait, "request-1", {:deployment, deployment("request-1")}})
-    send(self(), {:deployment_wait, "request-1", {:started, "seed-a"}})
-    parent = self()
-
-    assert 1 =
-             Garden.DeploymentWait.observe("request-1", subscription(), 10, fn kind, text ->
-               send(parent, {kind, text})
-               :ok
-             end)
-
-    assert_receive {:error,
-                    "start unconfirmed user (home-manager), deployment dep-1: timed out; work may still run"}
-
-    refute_receive {:error, "start unconfirmed host" <> _}
+  test "timeout and disconnect distinguish unconfirmed results from failed execution" do
+    event(self(), :disconnected)
+    assert observe(self()) == 1
+    assert_received {:error, "Server disconnected" <> _}
+    event(self(), {:deployment, deployment()})
+    event(self(), {:started, "a"})
+    assert observe(self(), true, 5) == 1
+    assert_received {:error, "Timed out" <> _}
+    refute_received {:ok, %{event: :failed}}
   end
 
-  test "rejection before a manifest identifies the subscription without inventing a deployment id" do
-    send(self(), {:deployment_wait, "request-1", {:rejected, "no seed available"}})
-    parent = self()
-
-    assert 1 =
-             Garden.DeploymentWait.observe("request-1", subscription(), 1000, fn kind, text ->
-               send(parent, {kind, text})
-               :ok
-             end)
-
-    assert_receive {:error,
-                    "failed-to-start host (nixos), request request-1, deployment unavailable: no seed available"}
+  test "passes through a rejection reason" do
+    event(self(), {:rejected, "no seed available"})
+    assert observe(self()) == 1
+    assert_received {:error, "no seed available"}
   end
 
-  test "retains early starts and observes local workers after a server disconnect" do
-    send(self(), {:deployment_wait, "request-1", {:started, "seed-a"}})
-    send(self(), {:deployment_wait, "request-1", {:deployment, deployment("request-1")}})
-    send(self(), {:deployment_wait, "request-1", :disconnected})
-    send(self(), {:DOWN, make_ref(), :process, self(), :disconnected})
-    send(self(), {:deployment_wait, "request-1", {:started, "seed-b"}})
-    parent = self()
-
-    assert 0 =
-             Garden.DeploymentWait.observe("request-1", subscription(), 1000, fn kind, text ->
-               send(parent, {kind, text})
-               :ok
-             end)
-
-    assert_received {:ok, "started host (nixos), deployment dep-1"}
-    assert_received {:ok, "started user (home-manager), deployment dep-1"}
-    refute_received {:error, _}
-  end
-
-  test "disconnect before dispatch is unconfirmed, not failed-to-start" do
-    send(self(), {:deployment_wait, "request-1", :disconnected})
-    parent = self()
-
-    assert 1 =
-             Garden.DeploymentWait.observe("request-1", subscription(), 1000, fn kind, text ->
-               send(parent, {kind, text})
-               :ok
-             end)
-
-    assert_received {:error, "start unconfirmed host (nixos)" <> _}
-  end
-
-  test "skipped deployment never reports started" do
-    send(
-      self(),
-      {:deployment_wait, "request-1", {:deployment, %{deployment("request-1") | skipped: true}}}
+  defp observe(parent, wait \\ true, timeout \\ 1000) do
+    Garden.DeploymentWait.observe(
+      "request",
+      timeout,
+      fn kind, data -> send(parent, {kind, data}) end,
+      wait
     )
-
-    parent = self()
-
-    assert 1 =
-             Garden.DeploymentWait.observe("request-1", subscription(), 1000, fn kind, text ->
-               send(parent, {kind, text})
-               :ok
-             end)
-
-    assert_received {:error,
-                     "failed-to-start host (nixos), deployment dep-1: skipped; already deployed"}
-
-    assert_received {:error,
-                     "failed-to-start user (home-manager), deployment dep-1: skipped; already deployed"}
-
-    refute_received {:ok, "started" <> _}
-    refute_received {:ok, "enqueued" <> _}
   end
 
-  test "client disconnect stops observation without cancelling work" do
-    send(self(), {:tcp_closed, :client})
+  defp event(pid, event), do: send(pid, {:deployment_wait, "request", event})
 
-    assert 1 =
-             Garden.DeploymentWait.observe("request-1", subscription(), 1000, fn _, _ -> :ok end)
-  end
-
-  test "no-wait requires the actual manifest but does not wait for workers" do
-    parent = self()
-
-    waiter =
-      spawn(fn ->
-        result =
-          Garden.DeploymentWait.observe(
-            "request-1",
-            nil,
-            1000,
-            fn kind, text -> send(parent, {kind, text}) end,
-            false
-          )
-
-        send(parent, {:finished, result})
-      end)
-
-    send(waiter, {:deployment_wait, "request-1", :accepted})
-    refute_receive {:finished, _}, 20
-    refute_receive {:ok, "enqueued" <> _}, 20
-    send(waiter, {:deployment_wait, "request-1", {:deployment, deployment("request-1")}})
-    assert_receive {:ok, "enqueued 2 seeds"}
-    assert_receive {:finished, 0}
-    refute_receive {:ok, "started" <> _}
-  end
-
-  test "empty pending plan terminates successfully without a manifest" do
-    send(self(), {:deployment_wait, "request-1", :empty})
-    parent = self()
-
-    assert 0 =
-             Garden.DeploymentWait.observe("request-1", nil, 1000, fn kind, text ->
-               send(parent, {kind, text})
-             end)
-
-    assert_received {:ok, "no pending deployments"}
-    refute_received {:ok, "enqueued" <> _}
-  end
-
-  defp subscription do
-    Subscription.cast!(%{name: "host", sid: "sub-1", seed_name: "host", seed_type: "nixos"})
-  end
-
-  defp deployment(request) do
+  defp deployment do
     Deployment.cast!(%{
-      sid: "dep-1",
-      request_id: request,
-      seed_deployments: [
-        %{
-          subscription_sid: "sub-1",
-          seed: %{sid: "seed-a", name: "host", seed_type: "nixos", artifact: "/nix/store/a"}
-        },
-        %{
-          subscription_sid: "sub-2",
-          seed: %{
-            sid: "seed-b",
-            name: "user",
-            seed_type: "home-manager",
-            artifact: "/nix/store/b"
+      sid: "dep",
+      request_id: "request",
+      seed_deployments:
+        for(
+          sid <- ["a", "b"],
+          do: %{
+            subscription_sid: "sub",
+            seed: %{sid: sid, name: sid, seed_type: "nixos", artifact: "/nix/store/a"}
           }
-        }
-      ]
+        )
     })
   end
 end

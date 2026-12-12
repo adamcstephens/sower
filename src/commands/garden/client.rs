@@ -1,7 +1,7 @@
 //! Connect to the garden admin socket, send one request line, and stream the
 //! reply frames to stdout/stderr, returning the terminal `complete` exit code.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -9,17 +9,20 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::protocol::{self, MAX_LINE_BYTES, PendingDeployment, Reply, ReplyKind, StatusReport};
+use super::{TriggerArgs, progress::Display};
 
 /// Bound idle reads for immediate admin commands.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Send `line` to the socket and stream replies until the `complete` frame,
 /// returning its exit code.
-pub fn run_request(socket: &Path, line: &str, wait_timeout: Option<u32>) -> Result<i32> {
+pub(super) fn run_request(socket: &Path, line: &str, trigger: Option<&TriggerArgs>) -> Result<i32> {
     let stream = UnixStream::connect(socket)
         .with_context(|| format!("connect to garden admin socket {}", socket.display()))?;
     stream
-        .set_read_timeout(Some(reply_timeout(wait_timeout)))
+        .set_read_timeout(Some(reply_timeout(
+            trigger.map(TriggerArgs::timeout_seconds),
+        )))
         .context("set admin socket read timeout")?;
 
     write_request(&stream, line).context("send admin request")?;
@@ -27,7 +30,14 @@ pub fn run_request(socket: &Path, line: &str, wait_timeout: Option<u32>) -> Resu
     let mut reader = BufReader::new(&stream);
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
-    stream_replies(&mut reader, &mut out, &mut err)
+    let display = trigger.map(|args| {
+        Display::new(
+            args.verbose,
+            !args.no_wait,
+            out.is_terminal() && err.is_terminal(),
+        )
+    });
+    stream_replies(&mut reader, &mut out, &mut err, display)
 }
 
 fn reply_timeout(wait_timeout: Option<u32>) -> Duration {
@@ -47,12 +57,42 @@ fn stream_replies<R: BufRead, O: Write, E: Write>(
     reader: &mut R,
     out: &mut O,
     err: &mut E,
+    mut display: Option<Display>,
+) -> Result<i32> {
+    let result = read_replies(reader, out, err, &mut display);
+    if let Some(mut progress) = display {
+        progress.finish(result.as_ref().copied().unwrap_or(1), out)?;
+        return result.context("Could not confirm deployment results. Work may still be running");
+    }
+    result
+}
+
+fn read_replies(
+    reader: &mut impl BufRead,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    display: &mut Option<Display>,
 ) -> Result<i32> {
     while let Some(line) = read_line_capped(reader, MAX_LINE_BYTES)? {
         let reply = protocol::parse_reply(&line).context("decode reply frame")?;
         match reply.kind {
-            ReplyKind::Ok => emit_ok(&reply, out)?,
-            ReplyKind::Error => emit_error(&reply, err)?,
+            ReplyKind::Ok => {
+                if let Some(event) = reply.progress {
+                    display
+                        .as_mut()
+                        .context("unexpected deployment progress")?
+                        .event(event, out)?;
+                    out.flush()?;
+                } else {
+                    emit_ok(&reply, out)?;
+                }
+            }
+            ReplyKind::Error => {
+                if let Some(mut progress) = display.take() {
+                    progress.finish(1, out)?;
+                }
+                emit_error(&reply, err)?;
+            }
             ReplyKind::Complete => {
                 return reply
                     .exit_code
@@ -219,7 +259,7 @@ mod tests {
         let mut reader = Cursor::new(input.as_bytes().to_vec());
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = stream_replies(&mut reader, &mut out, &mut err).unwrap();
+        let code = stream_replies(&mut reader, &mut out, &mut err, None).unwrap();
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -263,7 +303,10 @@ mod tests {
         ));
         let mut out = Output::default();
         let mut err = Output::default();
-        assert_eq!(stream_replies(&mut reader, &mut out, &mut err).unwrap(), 1);
+        assert_eq!(
+            stream_replies(&mut reader, &mut out, &mut err, None).unwrap(),
+            1
+        );
         assert_eq!(out.bytes, b"starting\noutput\n");
         assert_eq!(err.bytes, b"failed\n");
         assert_eq!(out.flushes, 2);
@@ -430,11 +473,31 @@ mod tests {
     }
 
     #[test]
+    fn lost_connection_after_start_never_reports_success() {
+        let mut reader = Cursor::new(concat!(
+            r#"{"kind":"ok","progress":{"event":"checking","request_id":"req_x"}}"#,
+            "\n",
+            r#"{"kind":"ok","progress":{"event":"queued","deployment_id":"dply_x","seeds":[{"sid":"seed_x","name":"blank","seed_type":"nixos"}]}}"#,
+            "\n",
+            r#"{"kind":"ok","progress":{"event":"started","sid":"seed_x"}}"#,
+            "\n",
+        ));
+        let mut out = Vec::new();
+        let display = Display::new(false, true, false);
+        let error =
+            stream_replies(&mut reader, &mut out, &mut Vec::new(), Some(display)).unwrap_err();
+        assert!(error.to_string().contains("may still be running"));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("blank"));
+        assert!(!text.contains("blank: Deployed"));
+    }
+
+    #[test]
     fn missing_complete_frame_errors() {
         let mut reader = Cursor::new(b"{\"id\":\"1\",\"kind\":\"ok\",\"data\":\"x\"}\n".to_vec());
         let mut out = Vec::new();
         let mut err = Vec::new();
-        assert!(stream_replies(&mut reader, &mut out, &mut err).is_err());
+        assert!(stream_replies(&mut reader, &mut out, &mut err, None).is_err());
     }
 
     #[test]

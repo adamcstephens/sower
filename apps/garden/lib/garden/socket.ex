@@ -8,7 +8,7 @@ defmodule Garden.Socket do
   Proxy failures preserve the existing identity.
 
   Deployment observers are correlated by request ID before submission, including
-  pending-only requests. Workers report starts independently of server connectivity.
+  pending-only requests. Workers report starts and results independently of server connectivity.
   """
 
   use Garden.ChannelClient, lobby_topic: "garden:lobby"
@@ -727,6 +727,8 @@ defmodule Garden.Socket do
             {:ok, %{"no_pending" => true}} -> :empty
             :ok -> :accepted
             {:ok, _} -> :accepted
+            {:error, %{"reason" => reason}} when is_binary(reason) -> {:rejected, reason}
+            {:error, reason} when is_binary(reason) -> {:rejected, reason}
             {:error, reason} -> {:rejected, inspect(reason)}
             other -> {:rejected, inspect(other)}
           end
@@ -757,33 +759,21 @@ defmodule Garden.Socket do
             })
           )
 
-        Task.Supervisor.start_child(Garden.TaskSupervisor, fn ->
-          result =
-            try do
-              Garden.Deployer.run(deployment, get_in(observer.pid))
-            rescue
-              error ->
-                Logger.error(
-                  msg: "Deployment task crashed",
-                  deployment_sid: deployment.sid,
-                  error: Exception.format(:error, error, __STACKTRACE__)
-                )
+        case Task.Supervisor.start_child(Garden.TaskSupervisor, fn ->
+               execute_deployment(deployment, get_in(observer.pid))
+             end) do
+          {:ok, pid} ->
+            notify_observer(socket, deployment.request_id, {:running, pid})
 
-                :failure
-            catch
-              kind, reason ->
-                Logger.error(
-                  msg: "Deployment task crashed",
-                  deployment_sid: deployment.sid,
-                  kind: inspect(kind),
-                  reason: inspect(reason)
-                )
+          {:error, reason} ->
+            notify_observer(
+              socket,
+              deployment.request_id,
+              {:rejected, "Could not start deployment: #{inspect(reason)}"}
+            )
 
-                :failure
-            end
-
-          send(__MODULE__, {:deployment_completed, deployment.sid, result})
-        end)
+            send(self(), {:deployment_completed, deployment.sid, :failure})
+        end
 
         {:noreply, socket}
     end
@@ -862,6 +852,32 @@ defmodule Garden.Socket do
     end
 
     {:noreply, socket}
+  end
+
+  defp execute_deployment(%SowerClient.Orchestration.Deployment{} = deployment, observer) do
+    result =
+      try do
+        Garden.Deployer.run(deployment, observer)
+      catch
+        kind, reason ->
+          Logger.error(
+            msg: "Deployment task crashed",
+            deployment_sid: deployment.sid,
+            error: Exception.format(kind, reason, __STACKTRACE__)
+          )
+
+          if observer do
+            send(
+              observer,
+              {:deployment_wait, deployment.request_id,
+               {:rejected, Exception.format_banner(kind, reason)}}
+            )
+          end
+
+          :failure
+      end
+
+    send(__MODULE__, {:deployment_completed, deployment.sid, result})
   end
 
   defp notify_observer(socket, request_id, event) do

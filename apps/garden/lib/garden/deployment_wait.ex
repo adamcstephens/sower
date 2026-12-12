@@ -1,16 +1,13 @@
 defmodule Garden.DeploymentWait do
   @moduledoc """
-  Observes scoped or pending deployment requests through the existing manifest.
+  Observes a local deployment without coupling execution to the admin connection.
 
-  The admin connection owns the observation. Request IDs isolate concurrent
-  triggers; the deployment manifest fixes accepted seed membership. By default,
-  worker start messages resolve each seed; no-wait returns on the manifest.
-  Deadlines and disconnects end observation, never deployment work.
+  The request ID correlates the manifest; its seed IDs define the terminal
+  results required for completion. Enqueue-only clients stop at the manifest.
+  Deadlines and client disconnects end observation, never deployment work.
   """
 
   use TypedStruct
-
-  alias SowerClient.Orchestration.Subscription
 
   typedstruct module: Watch do
     @moduledoc "Socket-side request correlation, removed when the observer exits."
@@ -20,27 +17,25 @@ defmodule Garden.DeploymentWait do
   end
 
   typedstruct module: State do
-    @moduledoc "Connection-owned observation with an absolute monotonic deadline."
+    @moduledoc "Connection-owned deadline and seed IDs awaiting terminal results."
     field :request_id, String.t(), enforce: true
-    field :subscription, Subscription.t()
-    field :wait, boolean(), default: true
+    field :wait, boolean(), enforce: true
     field :deadline, integer(), enforce: true
     field :emit, function(), enforce: true
-    field :deployment, struct()
-    field :pending, map(), default: %{}
+    field :worker_monitor, reference()
+    field :pending, MapSet.t()
+    field :exit_code, integer(), default: 0
   end
 
-  def observe(request_id, subscription, timeout_ms, emit, wait \\ true) do
-    state = %State{
+  def observe(request_id, timeout_ms, emit, wait) do
+    emit.(:ok, %{event: :checking, request_id: request_id})
+
+    await(%State{
       request_id: request_id,
-      subscription: subscription,
       wait: wait,
       deadline: System.monotonic_time(:millisecond) + timeout_ms,
       emit: emit
-    }
-
-    emit.(:ok, "waiting for acceptance #{identity(state)}")
-    await(state)
+    })
   end
 
   defp await(%State{} = state) do
@@ -48,64 +43,48 @@ defmodule Garden.DeploymentWait do
     remaining = max(state.deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
-      {:deployment_wait, ^request_id, :accepted} ->
-        state.emit.(:ok, "request received #{state.request_id}; waiting for deployment")
-        await(state)
-
       {:deployment_wait, ^request_id, :empty} ->
-        state.emit.(:ok, "no pending deployments")
-        0
+        current(state)
+
+      {:deployment_wait, ^request_id, {:deployment, %{skipped: true, already_deployed: true}}} ->
+        current(state)
+
+      {:deployment_wait, ^request_id, {:deployment, %{skipped: true}}} ->
+        error(state, "Deployment already requested; completion could not be confirmed.")
 
       {:deployment_wait, ^request_id, {:deployment, deployment}} ->
-        pending = Map.new(deployment.seed_deployments, &{&1.seed.sid, &1.seed})
-        state = %{state | deployment: deployment, pending: pending}
+        queued(state, deployment)
 
-        cond do
-          deployment.skipped ->
-            fail(state, "failed-to-start", "skipped; already deployed")
+      {:deployment_wait, ^request_id, {:running, pid}} ->
+        await(%{state | worker_monitor: Process.monitor(pid)})
 
-          map_size(pending) == 0 ->
-            fail(state, "failed-to-start", "no seeds accepted")
+      {:DOWN, ref, :process, _pid, reason} when ref == state.worker_monitor ->
+        error(
+          state,
+          "Deployment ended before all seed results were confirmed: #{Exception.format_exit(reason)}"
+        )
 
-          true ->
-            state.emit.(:ok, "enqueued #{map_size(pending)} seeds")
+      {:deployment_wait, ^request_id, {:started, sid}} when not is_nil(state.pending) ->
+        if MapSet.member?(state.pending, sid), do: state.emit.(:ok, %{event: :started, sid: sid})
+        await(state)
 
-            Enum.each(pending, fn {_sid, seed} ->
-              state.emit.(
-                :ok,
-                "enqueued #{seed_identity(seed, deployment.sid)}, seed #{seed.sid}"
-              )
-            end)
+      {:deployment_wait, ^request_id, {:succeeded, sid}} when not is_nil(state.pending) ->
+        terminal(state, %{event: :succeeded, sid: sid})
 
-            if state.wait, do: await(state), else: 0
-        end
-
-      {:deployment_wait, ^request_id, {:started, sid}} when not is_nil(state.deployment) ->
-        case Map.pop(state.pending, sid) do
-          {nil, _} ->
-            await(state)
-
-          {seed, pending} ->
-            state.emit.(:ok, "started #{seed_identity(seed, state.deployment.sid)}")
-            if map_size(pending) == 0, do: 0, else: await(%{state | pending: pending})
-        end
+      {:deployment_wait, ^request_id, {:failed, sid, reason}} when not is_nil(state.pending) ->
+        terminal(state, %{event: :failed, sid: sid, reason: reason})
 
       {:deployment_wait, ^request_id, {:rejected, reason}} ->
-        fail(state, "failed-to-start", reason)
+        error(state, reason)
 
-      {:deployment_wait, ^request_id, :disconnected} ->
-        if state.deployment do
-          await(state)
-        else
-          fail(state, "start unconfirmed", "server disconnected; work may still run")
-        end
+      {:deployment_wait, ^request_id, :disconnected} when is_nil(state.pending) ->
+        error(state, "Server disconnected before confirming the deployment; work may still run.")
 
-      {:DOWN, _ref, :process, _pid, _reason} ->
-        if state.deployment do
-          await(state)
-        else
-          fail(state, "start unconfirmed", "garden socket stopped; work may still run")
-        end
+      {:DOWN, _ref, :process, _pid, _reason} when is_nil(state.worker_monitor) ->
+        error(
+          state,
+          "Garden socket stopped before confirming the deployment; work may still run."
+        )
 
       {:tcp_closed, _client} ->
         1
@@ -113,32 +92,42 @@ defmodule Garden.DeploymentWait do
       {:tcp_error, _client, _reason} ->
         1
     after
-      remaining -> fail(state, "start unconfirmed", "timed out; work may still run")
+      remaining -> error(state, "Timed out waiting for the deployment; work may still run.")
     end
   end
 
-  defp fail(%State{} = state, outcome, reason) do
-    if map_size(state.pending) == 0 do
-      state.emit.(:error, "#{outcome} #{identity(state)}: #{reason}")
+  defp queued(%State{} = state, %SowerClient.Orchestration.Deployment{} = deployment) do
+    seeds = Enum.map(deployment.seed_deployments, &Map.take(&1.seed, [:sid, :name, :seed_type]))
+
+    if seeds == [] do
+      error(state, "No seeds accepted.")
     else
-      Enum.each(state.pending, fn {_sid, seed} ->
-        state.emit.(:error, "#{outcome} #{seed_identity(seed, state.deployment.sid)}: #{reason}")
-      end)
+      state.emit.(:ok, %{event: :queued, deployment_id: deployment.sid, seeds: seeds})
+      if state.wait, do: await(%{state | pending: MapSet.new(seeds, & &1.sid)}), else: 0
     end
+  end
 
+  defp terminal(%State{} = state, event) do
+    if MapSet.member?(state.pending, event.sid) do
+      state.emit.(:ok, event)
+      pending = MapSet.delete(state.pending, event.sid)
+      exit_code = if event.event == :failed, do: 1, else: state.exit_code
+
+      if MapSet.size(pending) == 0,
+        do: exit_code,
+        else: await(%{state | pending: pending, exit_code: exit_code})
+    else
+      await(state)
+    end
+  end
+
+  defp current(%State{} = state) do
+    state.emit.(:ok, %{event: :current})
+    0
+  end
+
+  defp error(%State{} = state, reason) do
+    state.emit.(:error, reason)
     1
-  end
-
-  defp identity(%State{} = state) do
-    "#{request_identity(state.subscription)}, request #{state.request_id}, deployment unavailable"
-  end
-
-  def request_identity(nil), do: "pending deployments"
-
-  def request_identity(%Subscription{} = subscription),
-    do: "#{subscription.seed_name} (#{subscription.seed_type})"
-
-  defp seed_identity(seed, deployment_sid) do
-    "#{seed.name} (#{seed.seed_type}), deployment #{deployment_sid}"
   end
 end

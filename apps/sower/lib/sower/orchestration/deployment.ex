@@ -1048,7 +1048,8 @@ defmodule Sower.Orchestration.Deployment do
              request_id: request_id,
              sid: existing.sid,
              seed_deployments: seed_deploys,
-             skipped: true
+             skipped: true,
+             already_deployed: existing.result == :success
            }}
 
         :proceed ->

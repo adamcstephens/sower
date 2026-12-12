@@ -126,7 +126,7 @@ defmodule Garden.DeployerTest do
 
       capture_log(fn ->
         Deployer.upgrade(deployment,
-          start_observer: self(),
+          observer: self(),
           async_stream_fun: fn enumerable, func ->
             Enum.map(enumerable, fn item -> {:ok, func.(item)} end)
           end,
@@ -142,9 +142,37 @@ defmodule Garden.DeployerTest do
           end,
           find_subscription_fun: fn _ -> %Subscription{} end,
           activate_seed_fun: fn _, _ -> {:ok, []} end,
+          report_seed_result_fun: fn _, _, :success, _ ->
+            assert_received {:deployment_wait, "request_start", {:succeeded, "seed_start"}}
+          end
+        )
+      end)
+    end
+
+    test "worker exits report failure for the correct seed before the coordinator ends" do
+      deployment = %Deployment{
+        sid: "dep_crash",
+        request_id: "req",
+        seed_deployments: [seed_deploy_with_identity("bad"), seed_deploy_with_identity("good")]
+      }
+
+      capture_log(fn ->
+        Deployer.upgrade(deployment,
+          observer: self(),
+          find_subscription_fun: fn _ -> %Subscription{} end,
+          realize_seed_fun: fn
+            %{seed: %{sid: "bad"}} -> exit(:realization_crashed)
+            sd -> {:ok, sd, []}
+          end,
+          activate_seed_fun: fn _, _ -> {:ok, []} end,
+          report_seed_status_fun: fn _, _, _ -> :ok end,
           report_seed_result_fun: fn _, _, _, _ -> :ok end
         )
       end)
+
+      assert_received {:deployment_wait, "req", {:failed, "bad", reason}}
+      assert reason =~ "realization_crashed"
+      assert_received {:deployment_wait, "req", {:succeeded, "good"}}
     end
 
     test "reports failure with fatal log line when activator is unavailable" do
@@ -161,6 +189,7 @@ defmodule Garden.DeployerTest do
                    {:ok, {:error, :activator_unavailable}}
                  ] =
                    Deployer.upgrade(deployment,
+                     observer: self(),
                      async_stream_fun: fn enumerable, func ->
                        Enum.map(enumerable, fn item -> {:ok, func.(item)} end)
                      end,
@@ -176,6 +205,8 @@ defmodule Garden.DeployerTest do
 
       assert logs =~ "Missing activator during deployment activation"
 
+      assert_received {:deployment_wait, _, {:failed, "seed_1", reason}}
+      assert reason =~ "missing activator"
       assert_received {:seed_result, :failure, lines}
       assert Enum.any?(lines, &(&1 =~ "FATAL: missing activator executable sower-activator"))
     end

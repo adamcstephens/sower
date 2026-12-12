@@ -13,6 +13,7 @@ use crate::commands::seed::SeedType;
 
 mod client;
 mod config;
+mod progress;
 mod protocol;
 
 #[derive(Debug, Args)]
@@ -39,7 +40,7 @@ pub struct GardenArgs {
 #[derive(Debug, Subcommand)]
 enum GardenCommand {
     /// Trigger pending deployments, or scope deployment by type or subscription.
-    /// Wait up to 30 seconds for execution starts, not completion.
+    /// Wait for all deployments to finish and report their results.
     Trigger(TriggerArgs),
     /// Request a reload (the same path as a SIGHUP).
     Reload,
@@ -64,14 +65,28 @@ struct TriggerArgs {
     #[arg(long)]
     force: bool,
 
-    /// Return after enqueuing instead of waiting for execution starts.
+    /// Return once the garden queues the deployments.
     #[arg(long)]
     no_wait: bool,
 
-    /// Maximum seconds to wait for deployment starts (default: 30).
+    /// Include request, deployment and seed IDs.
+    #[arg(long)]
+    verbose: bool,
+
+    /// Maximum seconds to wait for completion (default: 3600).
     /// Expiry or Ctrl-C stops observation, not deployment.
     #[arg(long, conflicts_with = "no_wait", value_parser = clap::value_parser!(u32).range(1..=86_400))]
     timeout: Option<u32>,
+}
+
+impl TriggerArgs {
+    fn timeout_seconds(&self) -> u32 {
+        if self.no_wait {
+            30
+        } else {
+            self.timeout.unwrap_or(3600)
+        }
+    }
 }
 
 pub fn run(args: GardenArgs) -> Result<()> {
@@ -84,11 +99,11 @@ pub fn run(args: GardenArgs) -> Result<()> {
     let socket = config::resolve_socket(socket, &config_file)?;
     let line = build_request_line(&request_id(), &command)?;
 
-    let wait_timeout = match &command {
-        GardenCommand::Trigger(trigger) if !trigger.no_wait => Some(trigger.timeout.unwrap_or(30)),
+    let trigger = match &command {
+        GardenCommand::Trigger(trigger) => Some(trigger),
         _ => None,
     };
-    let exit_code = client::run_request(&socket, &line, wait_timeout)?;
+    let exit_code = client::run_request(&socket, &line, trigger)?;
     if exit_code != 0 {
         std::process::exit(exit_code);
     }
@@ -103,7 +118,7 @@ fn build_request_line(id: &str, command: &GardenCommand) -> Result<String> {
             trigger.sid.as_deref(),
             trigger.force,
             !trigger.no_wait,
-            trigger.timeout.unwrap_or(30),
+            trigger.timeout_seconds(),
         ),
         GardenCommand::Reload => protocol::reload_request(id),
         GardenCommand::Status => protocol::status_request(id),
@@ -138,6 +153,7 @@ mod tests {
             sid: None,
             force: false,
             no_wait: false,
+            verbose: false,
             timeout: None,
         });
         let v = json(&build_request_line("1", &cmd).unwrap());
@@ -145,7 +161,7 @@ mod tests {
         assert!(v["payload"].get("seed_type").is_none());
         assert!(v["payload"].get("sid").is_none());
         assert_eq!(v["payload"]["wait"], true);
-        assert_eq!(v["payload"]["timeout"], 30);
+        assert_eq!(v["payload"]["timeout"], 3600);
     }
 
     #[test]
@@ -155,6 +171,7 @@ mod tests {
             sid: None,
             force: false,
             no_wait: true,
+            verbose: false,
             timeout: None,
         });
         let v = json(&build_request_line("1", &cmd).unwrap());
@@ -171,6 +188,7 @@ mod tests {
             sid: Some("abc".to_string()),
             force: true,
             no_wait: true,
+            verbose: false,
             timeout: None,
         });
         let v = json(&build_request_line("1", &cmd).unwrap());
@@ -202,12 +220,13 @@ mod tests {
             sid: None,
             force: true,
             no_wait: false,
+            verbose: false,
             timeout: None,
         });
         let v = json(&build_request_line("1", &cmd).unwrap());
         assert_eq!(v["kind"], "deploy");
         assert_eq!(v["payload"]["wait"], true);
-        assert_eq!(v["payload"]["timeout"], 30);
+        assert_eq!(v["payload"]["timeout"], 3600);
         assert_eq!(v["payload"]["force"], true);
     }
 
@@ -225,7 +244,7 @@ mod tests {
         let v = json(&build_request_line("1", &cli.garden.command).unwrap());
         assert_eq!(v["kind"], "deploy");
         assert_eq!(v["payload"]["wait"], true);
-        assert_eq!(v["payload"]["timeout"], 30);
+        assert_eq!(v["payload"]["timeout"], 3600);
 
         let cli = Cli::try_parse_from(["garden", "trigger", "--sid", "abc", "--no-wait"]).unwrap();
         let v = json(&build_request_line("1", &cli.garden.command).unwrap());

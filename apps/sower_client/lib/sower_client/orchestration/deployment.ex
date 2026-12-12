@@ -1,4 +1,9 @@
 defmodule SowerClient.Orchestration.Deployment do
+  @moduledoc """
+  Deployment manifest sent to a garden. A skipped request can match active
+  work or a previous success; only `already_deployed` confirms the latter.
+  """
+
   use SowerClient.Schema
   use SowerClient.ChannelMessage, event: "deployment"
 
@@ -28,8 +33,12 @@ defmodule SowerClient.Orchestration.Deployment do
       },
       skipped: %Schema{
         type: :boolean,
-        description:
-          "true if deployment was skipped due to matching a previous successful deployment",
+        description: "true if this request matched an active or successful deployment",
+        default: false
+      },
+      already_deployed: %Schema{
+        type: :boolean,
+        description: "true if the matching deployment already succeeded",
         default: false
       }
     },

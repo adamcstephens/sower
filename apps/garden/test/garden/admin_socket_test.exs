@@ -26,7 +26,7 @@ defmodule Garden.AdminSocketTest do
   end
 
   describe "request dispatch" do
-    test "streams accepted and started seeds without waiting for deployment completion" do
+    test "streams structured seed progress and completes after activation" do
       parent = self()
       sub = %SowerClient.Orchestration.Subscription{seed_name: "host", seed_type: "nixos"}
 
@@ -42,7 +42,7 @@ defmodule Garden.AdminSocketTest do
 
       path =
         start_socket(fn %Admin.Deploy{wait: true} = command -> {:wait, sub, command} end,
-          observe: fn ^sub, false, 30_000 ->
+          observe: fn ^sub, false, 3_600_000 ->
             send(self(), {:deployment_wait, "request-1", :accepted})
             send(self(), {:deployment_wait, "request-1", {:deployment, deployment}})
             send(parent, {:observer, self()})
@@ -62,18 +62,22 @@ defmodule Garden.AdminSocketTest do
       assert_receive {:observer, observer}, 1_000
       assert Task.yield(result, 20) == nil
       send(observer, {:deployment_wait, "request-1", {:started, "seed-1"}})
+      assert Task.yield(result, 20) == nil
+      send(observer, {:deployment_wait, "request-1", {:succeeded, "seed-1"}})
       frames = Task.await(result)
-      assert Enum.any?(frames, &(&1["data"] == "enqueued 1 seeds"))
 
-      assert Enum.any?(
-               frames,
-               &String.starts_with?(
-                 &1["data"] || "",
-                 "enqueued host (nixos), deployment dep-1, seed "
-               )
-             )
-
-      assert Enum.any?(frames, &(&1["data"] == "started host (nixos), deployment dep-1"))
+      assert [
+               %{"event" => "checking", "request_id" => "request-1"},
+               %{
+                 "event" => "queued",
+                 "deployment_id" => "dep-1",
+                 "seeds" => [
+                   %{"sid" => "seed-1", "name" => "host", "seed_type" => "nixos"}
+                 ]
+               },
+               %{"event" => "started", "sid" => "seed-1"},
+               %{"event" => "succeeded", "sid" => "seed-1"}
+             ] == for(%{"kind" => "ok", "progress" => event} <- frames, do: event)
 
       assert List.last(frames) == %{
                "v" => 1,

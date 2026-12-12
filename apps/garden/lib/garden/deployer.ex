@@ -2,8 +2,8 @@ defmodule Garden.Deployer do
   @moduledoc """
   Runs deployment seed realization, activation and optional restart.
 
-  An optional local observer receives each seed's actual worker start before
-  realization, independently of websocket status delivery or deployment completion.
+  An optional local observer receives worker starts and per-seed terminal
+  realization/activation outcomes, independently of websocket status delivery.
   Native subscription profiles require the currently configured seed selectors and
   local activation policy; a direct action never selects a subscription profile.
   """
@@ -25,7 +25,7 @@ defmodule Garden.Deployer do
   @rebootable_seed_types ["nixos"]
 
   def run(%Deployment{} = deployment, observer \\ nil) do
-    run_with_opts(deployment, upgrade_opts: [start_observer: observer], reboot_opts: [])
+    run_with_opts(deployment, upgrade_opts: [observer: observer], reboot_opts: [])
   end
 
   def run_with_opts(%Deployment{} = deployment, opts) do
@@ -121,8 +121,20 @@ defmodule Garden.Deployer do
     activate_seed_fun = Keyword.get(opts, :activate_seed_fun, &Garden.Seed.activate/3)
 
     report_result = Keyword.get(opts, :report_seed_result_fun, &report_seed_result/4)
+    observer = Keyword.get(opts, :observer)
 
-    report_seed_result_fun = fn deployment, seed, result, output ->
+    report_seed_result_fun = fn deployment, seed, outcome, output ->
+      result =
+        case outcome do
+          :success ->
+            notify(observer, deployment, {:succeeded, seed.sid})
+            :success
+
+          {:failure, reason} ->
+            notify(observer, deployment, {:failed, seed.sid, reason})
+            :failure
+        end
+
       Garden.DeploymentLog.flush(Map.fetch!(logs, seed.sid))
       report_result.(deployment, seed, result, output)
     end
@@ -131,7 +143,6 @@ defmodule Garden.Deployer do
       Keyword.get(opts, :report_seed_status_fun, &report_seed_status/3)
 
     garden_config_fun = Keyword.get(opts, :garden_config_fun, &Garden.Config.get/0)
-    observer = Keyword.get(opts, :start_observer)
 
     async_stream_fun.(deployment.seed_deployments, fn %{seed: seed} = seed_deploy ->
       Logger.debug(
@@ -142,9 +153,7 @@ defmodule Garden.Deployer do
         artifact: seed.artifact
       )
 
-      if observer do
-        send(observer, {:deployment_wait, deployment.request_id, {:started, seed.sid}})
-      end
+      notify(observer, deployment, {:started, seed.sid})
 
       case plan_deployment(
              seed_deploy,
@@ -171,9 +180,8 @@ defmodule Garden.Deployer do
     end)
     |> async_stream_fun.(fn
       {:ok, {:rejected, %SeedDeployment{seed: seed} = sd, reason}} ->
-        report_seed_result_fun.(deployment, seed, :failure, [
-          decision_line(activation_error(reason, sd))
-        ])
+        message = activation_error(reason, sd)
+        report_seed_result_fun.(deployment, seed, {:failure, message}, [decision_line(message)])
 
         {:error, reason}
 
@@ -242,14 +250,21 @@ defmodule Garden.Deployer do
                   report_seed_status_fun.(deployment, seed, :completed)
                   report_seed_result_fun.(deployment, seed, :success, preamble ++ output)
 
-                {:error, _code, output} ->
+                {:error, code, output} ->
                   Logger.error(
                     msg: "Error during activation",
                     deployment_sid: deployment.sid,
                     seed_sid: seed.sid
                   )
 
-                  report_seed_result_fun.(deployment, seed, :failure, preamble ++ output)
+                  reason = output_reason(output, "Activation exited with status #{code}.")
+
+                  report_seed_result_fun.(
+                    deployment,
+                    seed,
+                    {:failure, reason},
+                    preamble ++ output
+                  )
 
                 {:error, reason} when reason in [:activator_unavailable, :cmd_not_found] ->
                   Logger.error(
@@ -259,21 +274,21 @@ defmodule Garden.Deployer do
                     reason: inspect(reason)
                   )
 
+                  message =
+                    "FATAL: missing activator executable sower-activator; deployment cannot continue"
+
                   report_seed_result_fun.(
                     deployment,
                     seed,
-                    :failure,
-                    preamble ++
-                      [
-                        "FATAL: missing activator executable sower-activator; deployment cannot continue"
-                      ]
+                    {:failure, message},
+                    preamble ++ [message]
                   )
 
                 {:error, reason} ->
                   report_seed_result_fun.(
                     deployment,
                     seed,
-                    :failure,
+                    {:failure, if(is_binary(reason), do: reason, else: inspect(reason))},
                     preamble ++ [inspect(reason)]
                   )
               end
@@ -287,11 +302,13 @@ defmodule Garden.Deployer do
           {:resolved_action, result, direct_action}
         else
           {:error, reason} = error ->
+            message = activation_error(reason, seed_deploy)
+
             report_seed_result_fun.(
               deployment,
               seed,
-              :failure,
-              preamble ++ [decision_line(activation_error(reason, seed_deploy))]
+              {:failure, message},
+              preamble ++ [decision_line(message)]
             )
 
             error
@@ -303,7 +320,7 @@ defmodule Garden.Deployer do
         report_seed_result_fun.(
           deployment,
           seed,
-          :failure,
+          {:failure, output_reason(download_output, "Could not realize #{seed.name}.")},
           [downloading_line | download_output] ++
             [
               decision_line("realization failed for #{seed.name} (#{seed.seed_type})")
@@ -316,9 +333,34 @@ defmodule Garden.Deployer do
         error
 
       {:exit, error} ->
-        error
+        {:worker_exit, error}
     end)
-    |> Enum.to_list()
+    |> Enum.zip_with(deployment.seed_deployments, fn
+      {:ok, {:worker_exit, reason}}, sd ->
+        notify(observer, deployment, {:failed, sd.seed.sid, Exception.format_exit(reason)})
+        {:ok, reason}
+
+      {:exit, reason} = exit, sd ->
+        notify(observer, deployment, {:failed, sd.seed.sid, Exception.format_exit(reason)})
+        exit
+
+      result, _sd ->
+        result
+    end)
+  end
+
+  defp notify(nil, _deployment, _event), do: :ok
+
+  defp notify(observer, %Deployment{} = deployment, event),
+    do: send(observer, {:deployment_wait, deployment.request_id, event})
+
+  defp output_reason(lines, fallback) do
+    Enum.reduce(lines, fallback, fn line, last ->
+      case String.trim(strip_ansi(line)) do
+        "" -> last
+        text -> text
+      end
+    end)
   end
 
   defp realize_seed(%SeedDeployment{seed: seed} = seed_deploy, on_output) do

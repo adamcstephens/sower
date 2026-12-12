@@ -2,10 +2,10 @@ defmodule SowerClient.Admin.Deploy do
   @moduledoc """
   `deploy` command payload for the garden admin socket.
 
-  Either `seed_type` or `sid` scopes the deployment; the garden rejects a deploy
-  carrying neither. By default the command observes authoritative execution starts
-  for up to 30 seconds. `wait: false` returns after enqueuing. The timeout ends
-  observation only, never deployment work.
+  `seed_type` or `sid` scopes the deployment; an unscoped deploy checks pending
+  work. By default the command observes terminal per-seed results for up to one
+  hour. `wait: false` returns after enqueuing. The timeout ends observation
+  only, never deployment work.
   """
 
   use SowerClient.Schema
@@ -33,14 +33,14 @@ defmodule SowerClient.Admin.Deploy do
       wait: %Schema{
         type: :boolean,
         default: true,
-        description: "Wait for authoritative per-seed execution starts, not completion"
+        description: "Wait for terminal results from every accepted seed"
       },
       timeout: %Schema{
         type: :integer,
         minimum: 1,
         maximum: 86400,
-        default: 30,
-        description: "Maximum observation time in seconds; unused when wait is false"
+        default: 3600,
+        description: "Maximum observation time in seconds"
       }
     },
     required: []

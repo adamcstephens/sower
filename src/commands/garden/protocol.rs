@@ -119,6 +119,37 @@ pub struct Reply {
     pub exit_code: Option<i32>,
     #[serde(default)]
     pub status: Option<StatusReport>,
+    pub progress: Option<Progress>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Progress {
+    Checking {
+        request_id: String,
+    },
+    Queued {
+        deployment_id: String,
+        seeds: Vec<ProgressSeed>,
+    },
+    Started {
+        sid: String,
+    },
+    Succeeded {
+        sid: String,
+    },
+    Failed {
+        sid: String,
+        reason: String,
+    },
+    Current,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProgressSeed {
+    pub sid: String,
+    pub name: String,
+    pub seed_type: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

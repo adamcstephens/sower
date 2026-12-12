@@ -2,9 +2,9 @@ defmodule SowerClient.Admin.Reply do
   @moduledoc """
   Reply frame for the garden admin socket (garden -> CLI).
 
-  Mirrors the activator's Output/Error/Complete shape: `ok`/`error` frames carry
-  data (and `status` for a `status` request), then a terminal `complete` frame
-  carries the exit code the CLI exits with.
+  `ok` frames carry data, status reports, or tagged deployment progress;
+  `error` frames carry a human-readable reason. A terminal `complete` frame
+  carries the CLI exit code.
   """
 
   use SowerClient.Schema
@@ -36,6 +36,11 @@ defmodule SowerClient.Admin.Reply do
         type: :integer,
         nullable: true,
         description: "Exit code, present on the terminal complete frame"
+      },
+      progress: %Schema{
+        type: :object,
+        description:
+          "Tagged deployment event: checking, queued, started, succeeded, failed or current"
       },
       status: SowerClient.Admin.StatusReport
     },

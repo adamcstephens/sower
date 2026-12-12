@@ -1,6 +1,6 @@
 defmodule Garden.Admin do
   @moduledoc """
-  Local garden administration, including bounded deployment-start observation.
+  Local garden administration, including bounded deployment observation.
   """
 
   require Logger
@@ -18,7 +18,7 @@ defmodule Garden.Admin do
 
   Returns `{:ok, message}`, `{:error, message}`, `{:status, %StatusReport{}}`,
   or `{:wait, subscription, command}` for `Garden.AdminSocket` to encode
-  into reply frames or observe until execution start.
+  into reply frames or observe until enqueue or terminal seed results.
   """
   def handle(%Deploy{} = command), do: deploy_command(command)
 
