@@ -34,7 +34,12 @@ defmodule Sower.Application do
   @oban_testing if Mix.env() == :test, do: :manual, else: :disabled
 
   defp oban_config do
-    [repo: Sower.Repo, queues: [default: 10], testing: @oban_testing]
+    [
+      repo: Sower.Repo,
+      queues: [default: 10],
+      cron: [crontab: [{"@hourly", Sower.Workers.CleanupTokens}]],
+      testing: @oban_testing
+    ]
   end
 
   # Tell Phoenix to update the endpoint configuration
