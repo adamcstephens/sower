@@ -12,6 +12,8 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::ui::deployment::Progress;
+
 /// Protocol version stamped on every request envelope.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -120,36 +122,6 @@ pub struct Reply {
     #[serde(default)]
     pub status: Option<StatusReport>,
     pub progress: Option<Progress>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum Progress {
-    Checking {
-        request_id: String,
-    },
-    Queued {
-        deployment_id: String,
-        seeds: Vec<ProgressSeed>,
-    },
-    Started {
-        sid: String,
-    },
-    Succeeded {
-        sid: String,
-    },
-    Failed {
-        sid: String,
-        reason: String,
-    },
-    Current,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ProgressSeed {
-    pub sid: String,
-    pub name: String,
-    pub seed_type: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

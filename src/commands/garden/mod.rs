@@ -13,7 +13,6 @@ use crate::commands::seed::SeedType;
 
 mod client;
 mod config;
-mod progress;
 mod protocol;
 
 #[derive(Debug, Args)]

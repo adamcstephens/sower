@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::TriggerArgs;
 use super::protocol::{self, MAX_LINE_BYTES, PendingDeployment, Reply, ReplyKind, StatusReport};
-use super::{TriggerArgs, progress::Display};
+use crate::ui::deployment::Display;
 
 /// Bound idle reads for immediate admin commands.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);

@@ -4,11 +4,41 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 
-use super::protocol::{Progress, ProgressSeed};
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Progress {
+    Checking {
+        request_id: String,
+    },
+    Queued {
+        deployment_id: String,
+        seeds: Vec<ProgressSeed>,
+    },
+    Started {
+        sid: String,
+    },
+    Succeeded {
+        sid: String,
+    },
+    Failed {
+        sid: String,
+        reason: String,
+    },
+    Current,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProgressSeed {
+    pub sid: String,
+    pub name: String,
+    pub seed_type: String,
+}
 
 const TICK: Duration = Duration::from_millis(80);
 
-pub(super) struct Display {
+pub(crate) struct Display {
     verbose: bool,
     wait: bool,
     live: Option<MultiProgress>,
@@ -62,7 +92,7 @@ impl State {
 }
 
 impl Display {
-    pub(super) fn new(verbose: bool, wait: bool, interactive: bool) -> Self {
+    pub(crate) fn new(verbose: bool, wait: bool, interactive: bool) -> Self {
         Self {
             verbose,
             wait,
@@ -74,7 +104,7 @@ impl Display {
         }
     }
 
-    pub(super) fn event(&mut self, event: Progress, out: &mut impl Write) -> Result<()> {
+    pub(crate) fn event(&mut self, event: Progress, out: &mut impl Write) -> Result<()> {
         match event {
             Progress::Checking { request_id } => {
                 self.started = Instant::now();
@@ -197,7 +227,7 @@ impl Display {
         Ok(())
     }
 
-    pub(super) fn finish(&mut self, code: i32, out: &mut impl Write) -> Result<()> {
+    pub(crate) fn finish(&mut self, code: i32, out: &mut impl Write) -> Result<()> {
         self.clear_checking();
         for row in &mut self.rows {
             if let Some(bar) = row.bar.take() {
