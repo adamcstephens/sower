@@ -158,7 +158,10 @@ defmodule Garden.Socket.ProxyTest do
     assert SowerClient.Proxy in Application.fetch_env!(:req, :default_options)[:plugins]
   end
 
-  test "registers, exchanges and refreshes tokens, joins and reconnects through the proxy" do
+  @tag capture_log: true
+  test "registers through the proxy and exchanges tokens only when needed on reconnect", %{
+    proxy: proxy
+  } do
     configure_socket(reconnect_after_msec: [20])
     start_supervised!(Garden.Scheduler)
     socket = start_supervised!({Garden.Socket, []})
@@ -171,8 +174,12 @@ defmodule Garden.Socket.ProxyTest do
     refute Map.has_key?(registration_headers, "proxy-authorization")
     assert registration["name"] == "proxy-garden"
     assert registration["public_key"] =~ "PUBLIC KEY"
-    assert_receive {:http_request, "/api/oauth/token", token_headers, _}, 5_000
+    assert_receive {:http_request, "/api/oauth/token", token_headers, assertion}, 5_000
     refute Map.has_key?(token_headers, "proxy-authorization")
+
+    assert assertion["client_assertion_type"] ==
+             "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
     assert_receive {:joined, "garden:proxy-garden", transport, connection}, 5_000
     assert_receive :subscriptions_synced, 5_000
     :sys.get_state(socket)
@@ -180,27 +187,57 @@ defmodule Garden.Socket.ProxyTest do
     assert identity.garden_sid == "proxy-garden"
     assert identity.oauth_credentials.client_id == "proxy-client"
 
-    send(socket, :reauthenticate)
-    assert_receive {:http_request, "/api/oauth/token", _, _}, 5_000
-    :sys.get_state(socket)
-    refreshed = Garden.Storage.read()
-    assert refreshed.oauth_credentials.access_token != identity.oauth_credentials.access_token
-    assert refreshed.private_key_pem == identity.private_key_pem
+    cached = put_in(identity.oauth_credentials.expires_in, 3_600)
+    Garden.Storage.write(cached)
+    refute_receive {:http_request, "/api/oauth/token", _, _}, 1_800
+    assert Garden.Storage.read().oauth_credentials == cached.oauth_credentials
 
     boot_socket_config = Application.fetch_env!(:garden, Garden.Socket)
     System.put_env("HTTP_PROXY", "http://wrong:password@localhost:1")
     transport.close(connection)
     assert_receive {:websocket_closed, _}, 5_000
-    assert_receive {:joined, "garden:proxy-garden", _, _}, 5_000
-    assert Garden.Storage.read().garden_sid == identity.garden_sid
+    assert_receive {:joined, "garden:proxy-garden", transport, connection}, 5_000
+    assert Garden.Storage.read().oauth_credentials == cached.oauth_credentials
     assert_receive :subscriptions_synced, 5_000
     :sys.get_state(socket)
     assert Application.fetch_env!(:garden, Garden.Socket) == boot_socket_config
-    refute_receive {:http_request, "/api/v1/gardens/register", _, _}, 100
+    refute_received {:http_request, "/api/oauth/token", _, _}
+
+    System.put_env("HTTP_PROXY", "http://proxy-user:proxy-secret@localhost:#{proxy}")
+
+    for credentials <- [
+          %{cached.oauth_credentials | token_issued_at: 0},
+          Map.delete(cached.oauth_credentials, :access_token)
+        ],
+        reduce: {transport, connection} do
+      {transport, connection} ->
+        previous = Garden.Storage.read()
+        Garden.Storage.write(%{previous | oauth_credentials: credentials})
+        transport.close(connection)
+
+        assert_receive {:http_request, "/api/oauth/token", _, assertion}, 5_000
+
+        assert assertion["client_assertion_type"] ==
+                 "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+        assert_receive {:joined, "garden:proxy-garden", transport, connection}, 5_000
+        assert_receive :subscriptions_synced, 5_000
+        refreshed = Garden.Storage.read()
+        assert refreshed.oauth_credentials.access_token != previous.oauth_credentials.access_token
+        assert refreshed.oauth_credentials.client_id == cached.oauth_credentials.client_id
+        assert refreshed.private_key_pem == cached.private_key_pem
+        assert refreshed.garden_sid == cached.garden_sid
+        {transport, connection}
+    end
+
+    refute_received {:http_request, "/api/v1/gardens/register", _, _}
     assert_receive {:proxy_request, "POST http://" <> _, headers}
     assert headers["proxy-authorization"] == "Basic " <> Base.encode64("proxy-user:proxy-secret")
     assert_receive {:proxy_request, "POST http://" <> _, _}
     assert_receive {:proxy_request, "POST http://" <> _, _}
+    assert_receive {:proxy_request, "POST http://" <> _, _}
+    assert_receive {:proxy_request, "GET http://" <> _, _}
+    assert_receive {:proxy_request, "GET http://" <> _, _}
     assert_receive {:proxy_request, "GET http://" <> _, _}
     assert_receive {:proxy_request, "GET http://" <> _, _}
   end
@@ -292,7 +329,7 @@ defmodule Garden.Socket.ProxyTest do
             {200,
              %{
                access_token: "token-#{System.unique_integer([:positive])}",
-               expires_in: 3600,
+               expires_in: 2,
                token_type: "bearer"
              }}
         end

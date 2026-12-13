@@ -6,6 +6,9 @@ defmodule Garden.Socket do
   HTTP registration uses runtime Req defaults. WebSocket connections reuse the
   application settings established at boot or explicit configuration reload.
   Proxy failures preserve the existing identity.
+  Each connection attempt reuses a valid cached OAuth token or exchanges a JWT
+  assertion if the registered garden's token is missing or expired. An open
+  connection does not renew its token.
 
   Deployment observers are correlated by request ID before submission, including
   pending-only requests. Workers report starts and results independently of server connectivity.
@@ -590,24 +593,6 @@ defmodule Garden.Socket do
     end
   end
 
-  defp schedule_reauthentication(socket, %{expires_in: expires_in})
-       when is_integer(expires_in) do
-    # Reauthenticate at 80% of TTL
-    reauth_ms = trunc(expires_in * 0.8 * 1000)
-    timer_ref = Process.send_after(self(), :reauthenticate, reauth_ms)
-
-    Logger.debug(msg: "Scheduled reauthentication", reauth_in_seconds: div(reauth_ms, 1000))
-    assign(socket, :reauth_timer, timer_ref)
-  end
-
-  defp schedule_reauthentication(socket, _), do: socket
-
-  defp maybe_schedule_existing_reauth(socket, %{expires_in: _} = creds) do
-    schedule_reauthentication(socket, creds)
-  end
-
-  defp maybe_schedule_existing_reauth(socket, _), do: socket
-
   @impl Slipstream
   def handle_join(@lobby_topic, %{"conn_sid" => conn_sid}, socket) do
     storage = Garden.Storage.read()
@@ -619,7 +604,6 @@ defmodule Garden.Socket do
       socket
       |> assign(:conn_sid, conn_sid)
       |> assign(:garden_sid, garden_sid)
-      |> maybe_schedule_existing_reauth(storage.oauth_credentials)
       |> join("garden:#{garden_sid}", %{
         direct_override: true,
         subscription_profile_types: SowerClient.Seed.subscription_profile_types()
@@ -821,37 +805,6 @@ defmodule Garden.Socket do
       {:error, reason} ->
         Logger.warning(msg: "Reconnect attempt failed", error: inspect(reason))
         {:noreply, schedule_reconnect(socket)}
-    end
-  end
-
-  def handle_info(:reauthenticate, socket) do
-    storage = Storage.read()
-
-    case storage do
-      %{oauth_credentials: %{client_id: client_id}, private_key_pem: private_key_pem}
-      when is_binary(client_id) and is_binary(private_key_pem) ->
-        case Garden.Auth.request_token(client_id, private_key_pem) do
-          {:ok, token_response} ->
-            updated_creds =
-              storage.oauth_credentials
-              |> Map.merge(%{
-                access_token: token_response.access_token,
-                expires_in: token_response.expires_in,
-                token_issued_at: System.system_time(:second)
-              })
-
-            storage |> Map.put(:oauth_credentials, updated_creds) |> Storage.write()
-            Logger.info(msg: "Reauthenticated via JWT assertion")
-            {:noreply, schedule_reauthentication(socket, updated_creds)}
-
-          {:error, _} ->
-            Logger.warning(msg: "Reauthentication failed, retrying in 60s")
-            Process.send_after(self(), :reauthenticate, 60_000)
-            {:noreply, socket}
-        end
-
-      _ ->
-        {:noreply, socket}
     end
   end
 
