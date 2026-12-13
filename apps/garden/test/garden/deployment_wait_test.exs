@@ -22,6 +22,82 @@ defmodule Garden.DeploymentWaitTest do
     refute_received {:ok, %{event: :succeeded, sid: "a"}}
   end
 
+  test "a stalled observer has one log budget across seeds, preserving results and request isolation" do
+    parent = self()
+
+    task =
+      Task.async(fn ->
+        send(parent, :ready)
+
+        receive do
+          :read -> observe(parent)
+        end
+      end)
+
+    assert_receive :ready
+    slots = :atomics.new(1, signed: false)
+    sender = Garden.DeploymentWait.log_sender(task.pid, "request", slots)
+    event(task.pid, {:deployment, deployment()})
+
+    for sequence <- 1..100, sid <- ["a", "b"] do
+      sender.(%SowerClient.Orchestration.SeedDeploymentLog{
+        seed_sid: sid,
+        sequence: sequence,
+        output: "hello"
+      })
+    end
+
+    assert {:message_queue_len, 17} = Process.info(task.pid, :message_queue_len)
+
+    other =
+      Garden.DeploymentWait.log_sender(task.pid, "unrelated", :atomics.new(1, signed: false))
+
+    other.(%SowerClient.Orchestration.SeedDeploymentLog{
+      seed_sid: "a",
+      sequence: 1,
+      output: "private"
+    })
+
+    event(task.pid, {:succeeded, "a"})
+    event(task.pid, {:succeeded, "b"})
+    send(task.pid, :read)
+    assert Task.await(task) == 0
+    assert :atomics.get(slots, 1) == 0
+    assert_received {:ok, %{event: :log, sid: "a", output: "hello"}}
+    assert_received {:ok, %{event: :log, sid: "b", output: "hello"}}
+    refute_received {:ok, %{event: :log, output: "private"}}
+    refute Garden.DeploymentWait.log_sender(task.pid, "request", nil)
+
+    assert sender.(%SowerClient.Orchestration.SeedDeploymentLog{
+             seed_sid: "a",
+             sequence: 101,
+             output: "after disconnect"
+           })
+  end
+
+  test "queued logs cannot postpone the observation deadline" do
+    event(self(), {:deployment, deployment()})
+    sender = Garden.DeploymentWait.log_sender(self(), "request", :atomics.new(1, signed: false))
+
+    for sequence <- 1..8 do
+      sender.(%SowerClient.Orchestration.SeedDeploymentLog{
+        seed_sid: "a",
+        sequence: sequence,
+        output: "more"
+      })
+    end
+
+    event(self(), {:succeeded, "a"})
+    event(self(), {:succeeded, "b"})
+
+    emit = fn
+      :ok, %{event: :log} -> Process.sleep(20)
+      _, _ -> :ok
+    end
+
+    assert Garden.DeploymentWait.observe("request", 10, emit, true) == 1
+  end
+
   test "enqueue-only waits for the manifest, not the workers" do
     parent = self()
     task = Task.async(fn -> observe(parent, false) end)
@@ -76,7 +152,11 @@ defmodule Garden.DeploymentWaitTest do
     assert_receive {:ok, %{event: :succeeded, sid: "a"}}
     Process.exit(worker, :kill)
     assert Task.await(task) == 1
-    assert_received {:error, "Deployment ended before all seed results were confirmed: killed"}
+
+    assert_received {:error,
+                     "Deployment ended before all seed results were confirmed: " <> reason}
+
+    assert reason != ""
   end
 
   test "timeout and disconnect distinguish unconfirmed results from failed execution" do

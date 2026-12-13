@@ -72,6 +72,10 @@ struct TriggerArgs {
     #[arg(long)]
     verbose: bool,
 
+    /// Stream live deployment output, labelled by seed.
+    #[arg(long, conflicts_with = "no_wait")]
+    logs: bool,
+
     /// Maximum seconds to wait for completion (default: 3600).
     /// Expiry or Ctrl-C stops observation, not deployment.
     #[arg(long, conflicts_with = "no_wait", value_parser = clap::value_parser!(u32).range(1..=86_400))]
@@ -118,6 +122,7 @@ fn build_request_line(id: &str, command: &GardenCommand) -> Result<String> {
             trigger.force,
             !trigger.no_wait,
             trigger.timeout_seconds(),
+            trigger.logs,
         ),
         GardenCommand::Reload => protocol::reload_request(id),
         GardenCommand::Status => protocol::status_request(id),
@@ -153,6 +158,7 @@ mod tests {
             force: false,
             no_wait: false,
             verbose: false,
+            logs: false,
             timeout: None,
         });
         let v = json(&build_request_line("1", &cmd).unwrap());
@@ -171,6 +177,7 @@ mod tests {
             force: false,
             no_wait: true,
             verbose: false,
+            logs: false,
             timeout: None,
         });
         let v = json(&build_request_line("1", &cmd).unwrap());
@@ -188,6 +195,7 @@ mod tests {
             force: true,
             no_wait: true,
             verbose: false,
+            logs: false,
             timeout: None,
         });
         let v = json(&build_request_line("1", &cmd).unwrap());
@@ -220,6 +228,7 @@ mod tests {
             force: true,
             no_wait: false,
             verbose: false,
+            logs: false,
             timeout: None,
         });
         let v = json(&build_request_line("1", &cmd).unwrap());
@@ -244,6 +253,11 @@ mod tests {
         assert_eq!(v["kind"], "deploy");
         assert_eq!(v["payload"]["wait"], true);
         assert_eq!(v["payload"]["timeout"], 3600);
+        assert_eq!(v["payload"]["logs"], false);
+
+        let cli = Cli::try_parse_from(["garden", "trigger", "--logs", "--verbose"]).unwrap();
+        let v = json(&build_request_line("1", &cli.garden.command).unwrap());
+        assert_eq!(v["payload"]["logs"], true);
 
         let cli = Cli::try_parse_from(["garden", "trigger", "--sid", "abc", "--no-wait"]).unwrap();
         let v = json(&build_request_line("1", &cli.garden.command).unwrap());
@@ -252,6 +266,7 @@ mod tests {
         assert_eq!(v["payload"]["timeout"], 30);
 
         for args in [
+            vec!["garden", "trigger", "--logs", "--no-wait"],
             vec![
                 "garden",
                 "trigger",

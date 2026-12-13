@@ -474,6 +474,31 @@ mod tests {
     }
 
     #[test]
+    fn log_frames_preserve_seed_lines_and_flush_before_results() {
+        let mut reader = Cursor::new(
+            r#"{"kind":"ok","progress":{"event":"queued","deployment_id":"d","seeds":[{"sid":"a","name":"web","seed_type":"service"},{"sid":"b","name":"db","seed_type":"service"}]}}
+{"kind":"ok","progress":{"event":"log","sid":"a","sequence":1,"output":"start"}}
+{"kind":"ok","progress":{"event":"log","sid":"b","sequence":1,"output":"ready\n"}}
+{"kind":"ok","progress":{"event":"log","sid":"a","sequence":2,"output":"ing\nfinished\nlast"}}
+{"kind":"ok","progress":{"event":"succeeded","sid":"a"}}
+{"kind":"ok","progress":{"event":"succeeded","sid":"b"}}
+{"kind":"complete","exit_code":0}
+"#,
+        );
+        let mut out = Vec::new();
+        let display = Display::new(false, true, false);
+        assert_eq!(
+            stream_replies(&mut reader, &mut out, &mut Vec::new(), Some(display)).unwrap(),
+            0
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("db: ready\nweb: starting\nweb: finished\nweb: last\nweb: Deployed\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn lost_connection_after_start_never_reports_success() {
         let mut reader = Cursor::new(concat!(
             r#"{"kind":"ok","progress":{"event":"checking","request_id":"req_x"}}"#,

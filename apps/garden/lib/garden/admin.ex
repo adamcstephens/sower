@@ -90,6 +90,9 @@ defmodule Garden.Admin do
      })}
   end
 
+  defp deploy_command(%Deploy{logs: true, wait: false}),
+    do: {:error, "Deployment logs require waiting."}
+
   defp deploy_command(%Deploy{sid: sid} = command) when is_binary(sid) do
     case Enum.find(Garden.Storage.read().subscriptions, &(&1.sid == sid)) do
       nil -> {:error, "subscription not found for sid #{sid}"}

@@ -24,8 +24,11 @@ defmodule Garden.Deployer do
 
   @rebootable_seed_types ["nixos"]
 
-  def run(%Deployment{} = deployment, observer \\ nil) do
-    run_with_opts(deployment, upgrade_opts: [observer: observer], reboot_opts: [])
+  def run(%Deployment{} = deployment, observer, local_send) do
+    run_with_opts(deployment,
+      upgrade_opts: [observer: observer, local_send_fun: local_send],
+      reboot_opts: []
+    )
   end
 
   def run_with_opts(%Deployment{} = deployment, opts) do
@@ -100,6 +103,7 @@ defmodule Garden.Deployer do
       Map.new(deployment.seed_deployments, fn seed_deploy ->
         {seed_deploy.seed.sid,
          Garden.DeploymentLog.start(deployment.sid, seed_deploy.seed.sid,
+           local_send_fun: Keyword.get(opts, :local_send_fun),
            send_fun: Keyword.get(opts, :send_log_fun, &Socket.send_deployment_log/1)
          )}
       end)
@@ -124,18 +128,21 @@ defmodule Garden.Deployer do
     observer = Keyword.get(opts, :observer)
 
     report_seed_result_fun = fn deployment, seed, outcome, output ->
-      result =
+      {result, event} =
         case outcome do
-          :success ->
-            notify(observer, deployment, {:succeeded, seed.sid})
-            :success
-
-          {:failure, reason} ->
-            notify(observer, deployment, {:failed, seed.sid, reason})
-            :failure
+          :success -> {:success, {:succeeded, seed.sid}}
+          {:failure, reason} -> {:failure, {:failed, seed.sid, reason}}
         end
 
-      Garden.DeploymentLog.flush(Map.fetch!(logs, seed.sid))
+      log = Map.fetch!(logs, seed.sid)
+
+      Garden.DeploymentLog.terminal(
+        log,
+        observer,
+        {:deployment_wait, deployment.request_id, event}
+      )
+
+      Garden.DeploymentLog.flush(log)
       report_result.(deployment, seed, result, output)
     end
 
@@ -337,16 +344,26 @@ defmodule Garden.Deployer do
     end)
     |> Enum.zip_with(deployment.seed_deployments, fn
       {:ok, {:worker_exit, reason}}, sd ->
-        notify(observer, deployment, {:failed, sd.seed.sid, Exception.format_exit(reason)})
+        worker_failed(logs, observer, deployment, sd, reason)
         {:ok, reason}
 
       {:exit, reason} = exit, sd ->
-        notify(observer, deployment, {:failed, sd.seed.sid, Exception.format_exit(reason)})
+        worker_failed(logs, observer, deployment, sd, reason)
         exit
 
       result, _sd ->
         result
     end)
+  end
+
+  defp worker_failed(logs, observer, %Deployment{} = deployment, %SeedDeployment{} = sd, reason) do
+    event = {:failed, sd.seed.sid, Exception.format_exit(reason)}
+
+    Garden.DeploymentLog.terminal(
+      Map.fetch!(logs, sd.seed.sid),
+      observer,
+      {:deployment_wait, deployment.request_id, event}
+    )
   end
 
   defp notify(nil, _deployment, _event), do: :ok

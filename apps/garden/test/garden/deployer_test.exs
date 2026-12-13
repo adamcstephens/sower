@@ -156,13 +156,20 @@ defmodule Garden.DeployerTest do
         seed_deployments: [seed_deploy_with_identity("bad"), seed_deploy_with_identity("good")]
       }
 
+      parent = self()
+
       capture_log(fn ->
         Deployer.upgrade(deployment,
           observer: self(),
+          local_send_fun: fn chunk -> send(parent, {:output, chunk.seed_sid, chunk.output}) end,
           find_subscription_fun: fn _ -> %Subscription{} end,
           realize_seed_fun: fn
-            %{seed: %{sid: "bad"}} -> exit(:realization_crashed)
-            sd -> {:ok, sd, []}
+            %{seed: %{sid: "bad"}}, output ->
+              output.("worker detail")
+              exit(:realization_crashed)
+
+            sd, _output ->
+              {:ok, sd, []}
           end,
           activate_seed_fun: fn _, _ -> {:ok, []} end,
           report_seed_status_fun: fn _, _, _ -> :ok end,
@@ -170,7 +177,15 @@ defmodule Garden.DeployerTest do
         )
       end)
 
-      assert_received {:deployment_wait, "req", {:failed, "bad", reason}}
+      relevant =
+        for _ <- 1..2 do
+          receive do
+            {:output, "bad", text} -> {:output, text}
+            {:deployment_wait, "req", {:failed, "bad", reason}} -> {:failed, reason}
+          end
+        end
+
+      assert [{:output, "worker detail\n"}, {:failed, reason}] = relevant
       assert reason =~ "realization_crashed"
       assert_received {:deployment_wait, "req", {:succeeded, "good"}}
     end

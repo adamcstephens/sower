@@ -13,6 +13,7 @@ defmodule SowerClient.AdminTest do
                })
 
       assert command.wait == true
+      assert command.logs == false
       assert command.timeout == 3600
 
       for timeout <- [0, -1, 86401] do

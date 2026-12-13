@@ -64,6 +64,37 @@ defmodule Garden.DeploymentLogTest do
     Process.exit(sender, :kill)
   end
 
+  test "local terminal follows buffered output even when the server sender is blocked" do
+    parent = self()
+
+    log =
+      DeploymentLog.start("dep", "seed",
+        local_send_fun: fn batch -> send(parent, {:local, batch.sequence, batch.output}) end,
+        send_fun: fn
+          %{sequence: 1} ->
+            send(parent, {:remote, self(), 1})
+
+            receive do
+              :resume -> :ok
+            end
+
+          _ ->
+            :ok
+        end
+      )
+
+    DeploymentLog.output(log, String.duplicate("a", 16_383))
+    assert_receive {:remote, remote, 1}
+    DeploymentLog.output(log, "last")
+    DeploymentLog.terminal(log, self(), :finished)
+    assert_receive {:local, 1, _}
+    assert_receive next
+    assert next == {:local, 2, "last\n"}
+    assert_receive :finished
+    send(remote, :resume)
+    DeploymentLog.stop(log)
+  end
+
   test "streams actual command output across deployment phases and preserves final results offline" do
     owner = self()
     seed = %Seed{sid: "seed", name: "seed", seed_type: "nixos", artifact: "/unused"}

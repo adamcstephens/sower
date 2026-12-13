@@ -26,6 +26,11 @@ defmodule Garden.AdminTest do
       end
     end
 
+    test "logs require waiting" do
+      assert {:error, "Deployment logs require waiting."} =
+               Garden.Admin.handle(Deploy.cast!(%{logs: true, wait: false}))
+    end
+
     test "reload requests a reload and reports back" do
       on_exit(fn -> Garden.take_pending_reload() end)
 

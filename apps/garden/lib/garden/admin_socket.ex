@@ -253,14 +253,30 @@ defmodule Garden.AdminSocket do
     timeout_ms = command.timeout * 1000
     deadline = System.monotonic_time(:millisecond) + timeout_ms
 
-    case observe.(sub, command.force, timeout_ms) do
+    case observe.(sub, command, timeout_ms) do
       {:ok, request_id, socket_pid} ->
         monitor = Process.monitor(socket_pid)
         :ok = :inet.setopts(client, active: :once)
 
         emit = fn
-          :ok, progress -> write_frame(client, %{v: 1, id: id, kind: :ok, progress: progress})
-          :error, reason -> write_frame(client, %{v: 1, id: id, kind: :error, data: reason})
+          :ok, %{event: :log} = progress ->
+            frame = Jason.encode_to_iodata!(%{v: 1, id: id, kind: :ok, progress: progress})
+
+            if IO.iodata_length(frame) + 1 <= @max_line_bytes do
+              remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+              with :ok <- :inet.setopts(client, send_timeout: remaining, send_timeout_close: true) do
+                :gen_tcp.send(client, [frame, "\n"])
+              else
+                {:error, _} = error -> error
+              end
+            end
+
+          :ok, progress ->
+            write_frame(client, %{v: 1, id: id, kind: :ok, progress: progress})
+
+          :error, reason ->
+            write_frame(client, %{v: 1, id: id, kind: :error, data: reason})
         end
 
         remaining = max(deadline - System.monotonic_time(:millisecond), 0)

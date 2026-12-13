@@ -199,6 +199,7 @@ testers.runNixOSTest {
             imports = [ ../home/module.nix ];
 
             home.stateVersion = "24.11";
+            home.activation.logMarker = "echo garden-activation-marker";
 
             services.sower.garden = {
               enable = true;
@@ -646,7 +647,9 @@ testers.runNixOSTest {
               pending_row,
           )
           assert chr(27) + "]8;;" in pending_row
-          feedback = server.succeed(f"sower garden trigger --socket {hm_socket}")
+          feedback = server.succeed(f"sower garden trigger --logs --socket {hm_socket}")
+          marker = re.search(r"^testuser: .*garden-activation-marker$", feedback, re.MULTILINE)
+          assert marker and marker.start() < feedback.index("testuser: Deployed"), feedback
           assert "testuser" in feedback and "deployed" in feedback.lower(), feedback
           assert hm_seed_sid not in feedback and "dply_" not in feedback and "req_" not in feedback
           assert chr(27) not in feedback

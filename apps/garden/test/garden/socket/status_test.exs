@@ -7,7 +7,7 @@ defmodule Garden.Socket.StatusTest do
 
     assert {:reply, {:error, :disconnected}, ^socket} =
              Garden.Socket.handle_call(
-               {:observe_deployment, sub, false, self()},
+               {:observe_deployment, sub, %SowerClient.Admin.Deploy{}, self()},
                {self(), make_ref()},
                socket
              )

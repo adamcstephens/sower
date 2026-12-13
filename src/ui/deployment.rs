@@ -19,6 +19,11 @@ pub enum Progress {
     Started {
         sid: String,
     },
+    Log {
+        sid: String,
+        sequence: u64,
+        output: String,
+    },
     Succeeded {
         sid: String,
     },
@@ -54,6 +59,46 @@ struct Row {
     state: State,
     bar: Option<ProgressBar>,
     elapsed: Duration,
+    sequence: u64,
+    partial: String,
+}
+
+impl Row {
+    fn log(&mut self, sequence: u64, output: &str, out: &mut impl Write) -> Result<()> {
+        if self.sequence.checked_add(1) != Some(sequence) {
+            self.flush_line(out)?;
+            writeln!(out, "{}: [some output was lost]", self.label)?;
+        }
+        self.sequence = sequence;
+        for part in output.split_inclusive('\n') {
+            let line = part.strip_suffix('\n').unwrap_or(part);
+            if self.partial.is_empty() && part.ends_with('\n') {
+                writeln!(out, "{}: {line}", self.label)?;
+            } else {
+                self.partial.push_str(line);
+                // A producer need not terminate a line, even across many batches.
+                if part.ends_with('\n') || self.partial.len() >= 65_536 {
+                    self.flush_line(out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_line(&mut self, out: &mut impl Write) -> Result<()> {
+        if !self.partial.is_empty() {
+            writeln!(out, "{}: {}", self.label, self.partial)?;
+            self.partial.clear();
+        }
+        Ok(())
+    }
+}
+
+fn above_rows(live: Option<&MultiProgress>, write: impl FnOnce() -> Result<()>) -> Result<()> {
+    match live {
+        Some(progress) => progress.suspend(write),
+        None => write(),
+    }
 }
 
 enum State {
@@ -162,6 +207,8 @@ impl Display {
                                 state: State::Queued,
                                 bar: None,
                                 elapsed: Duration::ZERO,
+                                sequence: 0,
+                                partial: String::new(),
                             }
                         })
                         .collect();
@@ -187,6 +234,15 @@ impl Display {
                 }
             }
             Progress::Started { sid } => self.update(&sid, State::Deploying, out)?,
+            Progress::Log {
+                sid,
+                sequence,
+                mut output,
+            } => {
+                output.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+                let row = Self::row(&mut self.rows, &sid)?;
+                above_rows(self.live.as_ref(), || row.log(sequence, &output, out))?;
+            }
             Progress::Succeeded { sid } => self.update(&sid, State::Deployed, out)?,
             Progress::Failed { sid, reason } => self.update(&sid, State::Failed(reason), out)?,
         }
@@ -199,12 +255,17 @@ impl Display {
         }
     }
 
-    fn update(&mut self, sid: &str, state: State, out: &mut impl Write) -> Result<()> {
-        let row = self
-            .rows
-            .iter_mut()
+    fn row<'a>(rows: &'a mut [Row], sid: &str) -> Result<&'a mut Row> {
+        rows.iter_mut()
             .find(|row| row.sid == sid)
-            .ok_or_else(|| anyhow::anyhow!("Received progress for an unqueued deployment"))?;
+            .ok_or_else(|| anyhow::anyhow!("Received progress for an unqueued deployment"))
+    }
+
+    fn update(&mut self, sid: &str, state: State, out: &mut impl Write) -> Result<()> {
+        let row = Self::row(&mut self.rows, sid)?;
+        if !row.partial.is_empty() {
+            above_rows(self.live.as_ref(), || row.flush_line(out))?;
+        }
         let (status, _, _) = state.appearance();
         if let Some(bar) = &row.bar {
             bar.set_style(state.style(self.name_width));
@@ -236,6 +297,9 @@ impl Display {
         }
         if let Some(live) = &self.live {
             live.clear()?;
+        }
+        for row in &mut self.rows {
+            row.flush_line(out)?;
         }
         if self.rows.is_empty() {
             return Ok(());
@@ -352,6 +416,26 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn interrupted_stream_keeps_fragments_separate_across_gaps() {
+        let log = |sequence, output: &str| Progress::Log {
+            sid: "web-id".into(),
+            sequence,
+            output: output.into(),
+        };
+        let text = render(
+            false,
+            true,
+            1,
+            vec![queued(&["web"]), log(1, "before"), log(3, "\x1bafter\r")],
+        );
+        assert!(
+            text.contains(
+                "web: before\nweb: [some output was lost]\nweb: after\n1 seed unfinished."
+            )
+        );
     }
 
     #[test]

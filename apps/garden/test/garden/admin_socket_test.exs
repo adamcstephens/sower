@@ -42,7 +42,7 @@ defmodule Garden.AdminSocketTest do
 
       path =
         start_socket(fn %Admin.Deploy{wait: true} = command -> {:wait, sub, command} end,
-          observe: fn ^sub, false, 3_600_000 ->
+          observe: fn ^sub, %Admin.Deploy{logs: true}, 3_600_000 ->
             send(self(), {:deployment_wait, "request-1", :accepted})
             send(self(), {:deployment_wait, "request-1", {:deployment, deployment}})
             send(parent, {:observer, self()})
@@ -55,13 +55,22 @@ defmodule Garden.AdminSocketTest do
           request(path, %{
             "id" => "wait-1",
             "kind" => "deploy",
-            "payload" => %{"seed_type" => "nixos"}
+            "payload" => %{"seed_type" => "nixos", "logs" => true}
           })
         end)
 
       assert_receive {:observer, observer}, 1_000
       assert Task.yield(result, 20) == nil
       send(observer, {:deployment_wait, "request-1", {:started, "seed-1"}})
+      slots = :atomics.new(1, signed: false)
+      forward = Garden.DeploymentWait.log_sender(observer, "request-1", slots)
+
+      forward.(%SowerClient.Orchestration.SeedDeploymentLog{
+        seed_sid: "seed-1",
+        sequence: 1,
+        output: String.duplicate(<<0>>, 16_000) <> "installing\r\e\n"
+      })
+
       assert Task.yield(result, 20) == nil
       send(observer, {:deployment_wait, "request-1", {:succeeded, "seed-1"}})
       frames = Task.await(result)
@@ -76,6 +85,12 @@ defmodule Garden.AdminSocketTest do
                  ]
                },
                %{"event" => "started", "sid" => "seed-1"},
+               %{
+                 "event" => "log",
+                 "sid" => "seed-1",
+                 "sequence" => 1,
+                 "output" => "installing\n"
+               },
                %{"event" => "succeeded", "sid" => "seed-1"}
              ] == for(%{"kind" => "ok", "progress" => event} <- frames, do: event)
 

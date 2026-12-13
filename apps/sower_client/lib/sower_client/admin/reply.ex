@@ -40,7 +40,7 @@ defmodule SowerClient.Admin.Reply do
       progress: %Schema{
         type: :object,
         description:
-          "Tagged deployment event: checking, queued, started, succeeded, failed or current"
+          "Tagged deployment event: checking, queued, started, log, succeeded, failed or current"
       },
       status: SowerClient.Admin.StatusReport
     },

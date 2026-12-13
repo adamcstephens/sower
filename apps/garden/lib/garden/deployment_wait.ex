@@ -4,16 +4,22 @@ defmodule Garden.DeploymentWait do
 
   The request ID correlates the manifest; its seed IDs define the terminal
   results required for completion. Enqueue-only clients stop at the manifest.
-  Deadlines and client disconnects end observation, never deployment work.
+  Opt-in log batches share a bounded mailbox allowance across all seeds;
+  terminal results are never charged. Disconnects end observation, not work.
   """
 
   use TypedStruct
+
+  alias SowerClient.Orchestration.SeedDeploymentLog
+
+  @log_slots 16
 
   typedstruct module: Watch do
     @moduledoc "Socket-side request correlation, removed when the observer exits."
     field :pid, pid(), enforce: true
     field :monitor, reference(), enforce: true
     field :ref, String.t(), enforce: true
+    field :log_slots, :atomics.atomics_ref()
   end
 
   typedstruct module: State do
@@ -27,20 +33,37 @@ defmodule Garden.DeploymentWait do
     field :exit_code, integer(), default: 0
   end
 
+  def log_sender(_pid, _request_id, nil), do: nil
+
+  def log_sender(pid, request_id, slots) do
+    fn %SeedDeploymentLog{} = batch ->
+      if :atomics.add_get(slots, 1, 1) <= @log_slots do
+        send(pid, {:deployment_wait, request_id, {:log, batch, slots}})
+      else
+        :atomics.sub(slots, 1, 1)
+      end
+    end
+  end
+
   def observe(request_id, timeout_ms, emit, wait) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
     emit.(:ok, %{event: :checking, request_id: request_id})
 
     await(%State{
       request_id: request_id,
       wait: wait,
-      deadline: System.monotonic_time(:millisecond) + timeout_ms,
+      deadline: deadline,
       emit: emit
     })
   end
 
   defp await(%State{} = state) do
+    remaining = state.deadline - System.monotonic_time(:millisecond)
+    if remaining > 0, do: receive_event(state, remaining), else: timed_out(state)
+  end
+
+  defp receive_event(%State{} = state, remaining) do
     request_id = state.request_id
-    remaining = max(state.deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
       {:deployment_wait, ^request_id, :empty} ->
@@ -68,6 +91,23 @@ defmodule Garden.DeploymentWait do
         if MapSet.member?(state.pending, sid), do: state.emit.(:ok, %{event: :started, sid: sid})
         await(state)
 
+      {:deployment_wait, ^request_id, {:log, %SeedDeploymentLog{} = batch, slots}}
+      when not is_nil(state.pending) ->
+        result =
+          if MapSet.member?(state.pending, batch.seed_sid) do
+            output = Regex.replace(~r/[\x00-\x08\x0B-\x1F\x7F-\x9F]/u, batch.output, "")
+
+            state.emit.(:ok, %{
+              event: :log,
+              sid: batch.seed_sid,
+              sequence: batch.sequence,
+              output: output
+            })
+          end
+
+        :atomics.sub(slots, 1, 1)
+        if match?({:error, _}, result), do: 1, else: await(state)
+
       {:deployment_wait, ^request_id, {:succeeded, sid}} when not is_nil(state.pending) ->
         terminal(state, %{event: :succeeded, sid: sid})
 
@@ -92,9 +132,12 @@ defmodule Garden.DeploymentWait do
       {:tcp_error, _client, _reason} ->
         1
     after
-      remaining -> error(state, "Timed out waiting for the deployment; work may still run.")
+      remaining -> timed_out(state)
     end
   end
+
+  defp timed_out(%State{} = state),
+    do: error(state, "Timed out waiting for the deployment; work may still run.")
 
   defp queued(%State{} = state, %SowerClient.Orchestration.Deployment{} = deployment) do
     seeds = Enum.map(deployment.seed_deployments, &Map.take(&1.seed, [:sid, :name, :seed_type]))

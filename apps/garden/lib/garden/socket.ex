@@ -28,14 +28,14 @@ defmodule Garden.Socket do
     GenServer.cast(__MODULE__, {:deployment_request, sub, force?, trigger})
   end
 
-  def observe_deployment(sub, force?, timeout_ms) do
+  def observe_deployment(sub, %SowerClient.Admin.Deploy{} = command, timeout_ms) do
     case GenServer.whereis(__MODULE__) do
       nil ->
         {:error, :not_running}
 
       pid ->
         try do
-          case GenServer.call(pid, {:observe_deployment, sub, force?, self()}, timeout_ms) do
+          case GenServer.call(pid, {:observe_deployment, sub, command, self()}, timeout_ms) do
             {:ok, request_id} -> {:ok, request_id, pid}
             {:error, _} = error -> error
           end
@@ -175,17 +175,26 @@ defmodule Garden.Socket do
     end
   end
 
-  def handle_call({:observe_deployment, sub, force?, observer}, _from, socket) do
+  def handle_call(
+        {:observe_deployment, sub, %SowerClient.Admin.Deploy{} = command, observer},
+        _from,
+        socket
+      ) do
     garden_sid = Map.get(socket.assigns, :garden_sid)
     topic = if garden_sid, do: "garden:#{garden_sid}"
 
     if is_binary(topic) and joined?(socket, topic) do
-      {:ok, request} = Lifecycle.build_deployment_request(get_in(sub.sid), force?)
+      {:ok, request} = Lifecycle.build_deployment_request(get_in(sub.sid), command.force)
       monitor = Process.monitor(observer)
 
       case push_message(socket, request) do
         {:ok, ref} ->
-          watch = %Garden.DeploymentWait.Watch{pid: observer, monitor: monitor, ref: ref}
+          watch = %Garden.DeploymentWait.Watch{
+            pid: observer,
+            monitor: monitor,
+            ref: ref,
+            log_slots: if(command.logs, do: :atomics.new(1, signed: false))
+          }
 
           watches =
             Map.put(Map.get(socket.assigns, :start_observers, %{}), request.request_id, watch)
@@ -760,7 +769,7 @@ defmodule Garden.Socket do
           )
 
         case Task.Supervisor.start_child(Garden.TaskSupervisor, fn ->
-               execute_deployment(deployment, get_in(observer.pid))
+               execute_deployment(deployment, observer)
              end) do
           {:ok, pid} ->
             notify_observer(socket, deployment.request_id, {:running, pid})
@@ -857,7 +866,15 @@ defmodule Garden.Socket do
   defp execute_deployment(%SowerClient.Orchestration.Deployment{} = deployment, observer) do
     result =
       try do
-        Garden.Deployer.run(deployment, observer)
+        Garden.Deployer.run(
+          deployment,
+          get_in(observer.pid),
+          Garden.DeploymentWait.log_sender(
+            get_in(observer.pid),
+            deployment.request_id,
+            get_in(observer.log_slots)
+          )
+        )
       catch
         kind, reason ->
           Logger.error(
@@ -868,7 +885,7 @@ defmodule Garden.Socket do
 
           if observer do
             send(
-              observer,
+              observer.pid,
               {:deployment_wait, deployment.request_id,
                {:rejected, Exception.format_banner(kind, reason)}}
             )

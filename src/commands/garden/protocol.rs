@@ -47,6 +47,7 @@ struct DeployPayload<'a> {
     force: bool,
     wait: bool,
     timeout: u32,
+    logs: bool,
 }
 
 /// Encode a `deploy` request to a single JSON line.
@@ -57,6 +58,7 @@ pub fn deploy_request(
     force: bool,
     wait: bool,
     timeout: u32,
+    logs: bool,
 ) -> Result<String> {
     encode(&Envelope {
         v: PROTOCOL_VERSION,
@@ -68,6 +70,7 @@ pub fn deploy_request(
             force,
             wait,
             timeout,
+            logs,
         }),
     })
 }
@@ -186,31 +189,31 @@ mod tests {
 
     #[test]
     fn deploy_by_type_omits_sid() {
-        let line = deploy_request("7", Some("nixos"), None, false, true, 30).unwrap();
+        let line = deploy_request("7", Some("nixos"), None, false, true, 30, false).unwrap();
         assert_eq!(
             value(&line),
             json!({"v": 1, "id": "7", "kind": "deploy",
-                   "payload": {"seed_type": "nixos", "force": false, "wait": true, "timeout": 30}})
+                   "payload": {"seed_type": "nixos", "force": false, "wait": true, "timeout": 30, "logs": false}})
         );
     }
 
     #[test]
     fn deploy_by_sid_omits_seed_type_and_carries_force() {
-        let line = deploy_request("7", None, Some("abc"), true, false, 30).unwrap();
+        let line = deploy_request("7", None, Some("abc"), true, false, 30, false).unwrap();
         assert_eq!(
             value(&line),
             json!({"v": 1, "id": "7", "kind": "deploy",
-                   "payload": {"sid": "abc", "force": true, "wait": false, "timeout": 30}})
+                   "payload": {"sid": "abc", "force": true, "wait": false, "timeout": 30, "logs": false}})
         );
     }
 
     #[test]
     fn deploy_carries_scope_force_and_custom_timeout() {
-        let line = deploy_request("7", Some("nixos"), Some("abc"), true, true, 75).unwrap();
+        let line = deploy_request("7", Some("nixos"), Some("abc"), true, true, 75, true).unwrap();
         assert_eq!(
             value(&line),
             json!({"v": 1, "id": "7", "kind": "deploy",
-                   "payload": {"seed_type": "nixos", "sid": "abc", "force": true, "wait": true, "timeout": 75}})
+                   "payload": {"seed_type": "nixos", "sid": "abc", "force": true, "wait": true, "timeout": 75, "logs": true}})
         );
     }
 
