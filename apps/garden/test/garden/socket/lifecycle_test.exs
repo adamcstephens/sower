@@ -60,7 +60,7 @@ defmodule Garden.Socket.LifecycleTest do
     host = %Subscription{seed_type: "nixos"}
 
     subscriptions = [
-      host | Enum.map(["package", "service", "devshell"], &%Subscription{seed_type: &1})
+      host | Enum.map(["package", "devshell"], &%Subscription{seed_type: &1})
     ]
 
     assert Lifecycle.subscriptions_for_server(subscriptions, []) == [host]

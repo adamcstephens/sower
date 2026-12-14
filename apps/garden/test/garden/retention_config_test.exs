@@ -5,7 +5,7 @@ defmodule Garden.RetentionConfigTest do
 
   test "retention stays off the wire and uses the installed path for managed profiles" do
     subscriptions =
-      Map.new(["package", "devshell", "service"], fn type ->
+      Map.new(["package", "devshell"], fn type ->
         {type,
          %{
            "seed_type" => type,

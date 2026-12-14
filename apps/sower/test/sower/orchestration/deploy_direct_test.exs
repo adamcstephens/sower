@@ -44,7 +44,7 @@ defmodule Sower.Orchestration.DeployDirectTest do
       garden = with_policy(garden, @direct_policy)
       {:ok, _} = Presence.track(self(), "garden:presence", garden.sid, %{direct_override: true})
 
-      for type <- ["service", "package", "devshell"] do
+      for type <- ["package", "devshell"] do
         seed = seed_fixture(%{seed_type: type})
         subscription_fixture(%{garden_id: garden.id, seed_name: seed.name, seed_type: type})
 

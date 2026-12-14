@@ -7,6 +7,9 @@ defmodule SowerCli.Build do
   - (default)     → [:eval, :build]
   - `--push`      → [:eval, :build, :push]
   - `--seed`      → [:eval, :build, :push, :seed]
+
+  Registration uses wrapper manifests or an explicitly selected
+  `packages.<system>.<name>` flake output. Other discovered jobs are build-only.
   """
 
   use TypedStruct
@@ -19,6 +22,7 @@ defmodule SowerCli.Build do
     field :options, map()
     field :evals, [Nix.Eval.t()]
     field :builds, [Nix.Build.t()]
+    field :repo_tags, [SowerClient.SeedTag.t()], default: []
     field :status, :ok | :error, default: :ok
   end
 
@@ -43,7 +47,7 @@ defmodule SowerCli.Build do
   end
 
   defp build_steps(%{eval_only: true}), do: [:eval]
-  defp build_steps(%{seed: true}), do: [:eval, :build, :push, :seed]
+  defp build_steps(%{seed: true}), do: [:source, :eval, :build, :push, :seed]
   defp build_steps(%{push: true}), do: [:eval, :build, :push]
   defp build_steps(_), do: [:eval, :build]
 
@@ -73,6 +77,13 @@ defmodule SowerCli.Build do
   defp run_steps([], %__MODULE__{} = state) do
     Output.success("Done")
     {state.status, state}
+  end
+
+  defp run_steps([:source | rest], %__MODULE__{} = state) do
+    case SowerCli.Repo.prepare_source(state.request) do
+      {:ok, request, tags} -> run_steps(rest, %{state | request: request, repo_tags: tags})
+      {:error, _} = error -> error
+    end
   end
 
   defp run_steps([:eval | rest], %__MODULE__{} = state) do
@@ -249,9 +260,7 @@ defmodule SowerCli.Build do
 
     client = SowerClient.ApiClient.new()
 
-    repo_tags = SowerCli.Repo.get_tags(state.request)
-
-    results = register_seeds(state, client, repo_tags)
+    results = register_seeds(state, client, state.repo_tags)
 
     if Enum.any?(results, &match?({:error, _}, &1)) do
       if state.flags.fail_fast do
@@ -307,12 +316,19 @@ defmodule SowerCli.Build do
         with {:ok, json} <- File.read(Path.join(build.store_path, "seed.json")),
              {:ok, payload} <- Jason.decode(json),
              {:ok, manifest} <- SowerClient.SeedManifest.cast(payload) do
-          seed_from_manifest(manifest, state, repo_tags)
+          seed(
+            manifest.name,
+            manifest.seed_type,
+            manifest.artifact,
+            manifest.tags,
+            state,
+            repo_tags
+          )
         else
           {:error, reason} -> {:error, {:manifest_failed, reason}}
         end
       else
-        :skip
+        direct_package(state, build, repo_tags)
       end
     end)
   end
@@ -327,21 +343,46 @@ defmodule SowerCli.Build do
 
   defp seed_job?(nil), do: false
 
-  defp seed_from_manifest(
-         %SowerClient.SeedManifest{} = manifest,
-         %__MODULE__{} = state,
+  defp direct_package(
+         %__MODULE__{request: %Nix.Eval.Request{type: :flake, attr: attr}} = state,
+         %Nix.Build{eval: %{request: %{attr: attr}}} = build,
          repo_tags
-       ) do
-    manifest_tags =
-      Enum.map(manifest.tags, fn {key, value} ->
+       )
+       when is_binary(attr) do
+    case Regex.run(
+           ~r/\A(?:packages|"packages")\.("[^"]+"|[^."]+)\.("[^"]+"|[^."]+)\z/,
+           URI.decode(attr)
+         ) do
+      [_, system, component] ->
+        name = String.trim(component, "\"")
+
+        seed(
+          name,
+          "package",
+          build.store_path,
+          %{"system" => String.trim(system, "\""), "attr" => attr},
+          state,
+          repo_tags
+        )
+
+      nil ->
+        :skip
+    end
+  end
+
+  defp direct_package(%__MODULE__{}, %Nix.Build{}, _repo_tags), do: :skip
+
+  defp seed(name, type, artifact, tags, %__MODULE__{} = state, repo_tags) do
+    artifact_tags =
+      Enum.map(tags, fn {key, value} ->
         %SowerClient.SeedTag{key: key, value: value}
       end)
 
     attrs = %{
-      "name" => manifest.name,
-      "seed_type" => manifest.seed_type,
-      "artifact" => manifest.artifact,
-      "tags" => cli_tags(state) ++ manifest_tags ++ repo_tags
+      "name" => name,
+      "seed_type" => type,
+      "artifact" => artifact,
+      "tags" => cli_tags(state) ++ artifact_tags ++ repo_tags
     }
 
     case SowerClient.Seed.cast(attrs) do

@@ -75,7 +75,7 @@ pub struct DeployArgs {
     name: Option<String>,
 
     /// Seed type: nixos | home-manager | nix-darwin.
-    /// Register package, devshell, and service artifacts with `sower seed submit`.
+    /// Register package and devshell artifacts with `sower seed submit`.
     /// Defaults to the wrapper manifest's type, or nixos for raw artifacts.
     #[arg(long = "type", short = 't')]
     seed_type: Option<SeedType>,
@@ -990,14 +990,7 @@ mod tests {
 
     #[test]
     fn manifests_accept_supported_seed_types_and_string_tags() {
-        for seed_type in [
-            "nixos",
-            "home-manager",
-            "nix-darwin",
-            "package",
-            "devshell",
-            "service",
-        ] {
+        for seed_type in ["nixos", "home-manager", "nix-darwin", "package", "devshell"] {
             let payload = serde_json::json!({
                 "version": 1, "name": "host", "seed_type": seed_type,
                 "artifact": "/nix/store/00000000000000000000000000000000-target",
@@ -1014,7 +1007,7 @@ mod tests {
 
     #[test]
     fn registration_only_seed_types_cannot_be_deployed() {
-        for seed_type in [SeedType::Package, SeedType::Devshell, SeedType::Service] {
+        for seed_type in [SeedType::Package, SeedType::Devshell] {
             let err = ensure_deployable(seed_type).unwrap_err();
             assert!(err.to_string().contains("sower seed submit"));
         }

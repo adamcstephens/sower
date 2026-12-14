@@ -729,8 +729,8 @@ defmodule Sower.OrchestrationTest do
                %{"seed_type" => "package", "seed_name" => "tools"}},
               {"/profiles/unmatched", package.artifact,
                %{"seed_type" => "package", "seed_name" => "unmatched"}},
-              {"/profiles/service", package.artifact,
-               %{"seed_type" => "service", "seed_name" => "tools"}}
+              {"/profiles/devshell", package.artifact,
+               %{"seed_type" => "devshell", "seed_name" => "tools"}}
             ] do
           %SowerClient.Orchestration.GardenSeedProfile{
             profile_path: path,

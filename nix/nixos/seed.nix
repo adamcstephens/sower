@@ -15,7 +15,6 @@
                 "nixos"
                 "home-manager"
                 "nix-darwin"
-                "service"
                 "package"
                 "devshell"
               ]

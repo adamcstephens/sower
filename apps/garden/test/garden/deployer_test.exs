@@ -67,7 +67,7 @@ defmodule Garden.DeployerTest do
     test "skips reboot logic when deployment has no nixos seeds" do
       deployment = %Deployment{
         sid: "dep_non_nixos",
-        seed_deployments: [seed_deploy("sub1", "service")]
+        seed_deployments: [seed_deploy("sub1", "package")]
       }
 
       assert Deployer.maybe_reboot(deployment, :success,
@@ -363,7 +363,7 @@ defmodule Garden.DeployerTest do
           String.trim(output)
         end
 
-      for type <- ["package", "devshell", "service"] do
+      for type <- ["package", "devshell"] do
         for {artifact, generation} <- Enum.with_index(artifacts, 1) do
           {sd, sub} = profile_request(type, artifact)
           lines = deploy_profile(sd, sub, sub, root)
@@ -421,7 +421,7 @@ defmodule Garden.DeployerTest do
     test "direct wire actions and mismatched local profile subscriptions fail closed", %{
       tmp_dir: root
     } do
-      {sd, sub} = profile_request("service")
+      {sd, sub} = profile_request("package")
 
       for {request, registered, local} <- [
             {%{sd | override: true}, sub, sub},
@@ -432,7 +432,7 @@ defmodule Garden.DeployerTest do
             {sd, nil, sub},
             {sd, sub, nil},
             {sd, %{sub | name: "another"}, sub},
-            {sd, sub, %{sub | seed_type: "package"}},
+            {sd, sub, %{sub | seed_type: "devshell"}},
             {sd, sub, %{sub | seed_name: "other-seed"}},
             {%{sd | seed: %{sd.seed | tags: []}}, sub, sub}
           ] do
@@ -444,7 +444,7 @@ defmodule Garden.DeployerTest do
                )
 
         refute_received :realized_profile
-        refute File.exists?(Path.join(root, "service"))
+        refute File.exists?(Path.join(root, "package"))
       end
     end
 

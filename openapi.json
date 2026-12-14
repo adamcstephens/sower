@@ -273,7 +273,6 @@
               "nixos",
               "home-manager",
               "nix-darwin",
-              "service",
               "package",
               "devshell"
             ],
@@ -922,7 +921,7 @@
             }
           },
           {
-            "description": "Seed type, one of [nixos, home-manager, nix-darwin, service, package, devshell]",
+            "description": "Seed type, one of [nixos, home-manager, nix-darwin, package, devshell]",
             "example": "nixos",
             "in": "query",
             "name": "seed_type",

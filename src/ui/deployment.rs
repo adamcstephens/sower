@@ -412,7 +412,7 @@ mod tests {
                 .map(|name| ProgressSeed {
                     sid: format!("{name}-id"),
                     name: (*name).into(),
-                    seed_type: "service".into(),
+                    seed_type: "package".into(),
                 })
                 .collect(),
         }
@@ -478,7 +478,7 @@ mod tests {
         );
         assert_eq!(
             render(true, false, 0, vec![checking(), queued(&["web"])]),
-            "Checking for deployments… (request request-id)\nQueued 1 seed: web (service web-id) (deployment deploy-id).\n",
+            "Checking for deployments… (request request-id)\nQueued 1 seed: web (package web-id) (deployment deploy-id).\n",
         );
     }
 
@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(lines.next(), Some("Request: request-id"));
         assert_eq!(lines.next(), Some("Deployment: deploy-id"));
         let row = lines.next().unwrap();
-        assert!(row.starts_with("✓ web (service web-id) Deployed  "));
+        assert!(row.starts_with("✓ web (package web-id) Deployed  "));
         assert!(row.ends_with('s'));
         let summary = lines.next().unwrap();
         assert!(summary.starts_with("1 seed deployed in "));

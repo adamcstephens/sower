@@ -14,7 +14,6 @@ pub enum SeedType {
     NixDarwin,
     Package,
     Devshell,
-    Service,
 }
 
 impl SeedType {
@@ -25,7 +24,6 @@ impl SeedType {
             SeedType::NixDarwin => "nix-darwin",
             SeedType::Package => "package",
             SeedType::Devshell => "devshell",
-            SeedType::Service => "service",
         }
     }
 
@@ -36,12 +34,11 @@ impl SeedType {
             SeedType::NixDarwin => types::SeedSeedType::NixDarwin,
             SeedType::Package => types::SeedSeedType::Package,
             SeedType::Devshell => types::SeedSeedType::Devshell,
-            SeedType::Service => types::SeedSeedType::Service,
         }
     }
 
     pub fn is_registration_only(self) -> bool {
-        matches!(self, Self::Package | Self::Devshell | Self::Service)
+        matches!(self, Self::Package | Self::Devshell)
     }
 }
 
@@ -61,9 +58,8 @@ impl FromStr for SeedType {
             "nix-darwin" => Ok(SeedType::NixDarwin),
             "package" => Ok(SeedType::Package),
             "devshell" => Ok(SeedType::Devshell),
-            "service" => Ok(SeedType::Service),
             other => Err(anyhow!(
-                "unsupported seed type {other:?} (expected nixos | home-manager | nix-darwin | package | devshell | service)"
+                "unsupported seed type {other:?} (expected nixos | home-manager | nix-darwin | package | devshell)"
             )),
         }
     }
@@ -75,7 +71,7 @@ pub fn precheck(artifact: &Path, seed_type: SeedType) -> Result<()> {
     let marker: PathBuf = match seed_type {
         SeedType::HomeManager => artifact.join("hm-version"),
         SeedType::Nixos => artifact.join("nixos-version"),
-        SeedType::Package | SeedType::Devshell | SeedType::Service => {
+        SeedType::Package | SeedType::Devshell => {
             std::fs::symlink_metadata(artifact)
                 .with_context(|| format!("missing artifact {}", artifact.display()))?;
             return Ok(());
@@ -150,7 +146,7 @@ pub fn activate(seed_type: SeedType, store_path: &str, mode: &str) -> Result<()>
             cmd.arg(mode);
             run_inherited(cmd).context("switch-to-configuration")
         }
-        SeedType::NixDarwin | SeedType::Package | SeedType::Devshell | SeedType::Service => {
+        SeedType::NixDarwin | SeedType::Package | SeedType::Devshell => {
             bail!("activate for {seed_type} is not supported by this CLI")
         }
     }
@@ -199,7 +195,6 @@ mod tests {
             ("nix-darwin", SeedType::NixDarwin),
             ("package", SeedType::Package),
             ("devshell", SeedType::Devshell),
-            ("service", SeedType::Service),
         ] {
             let parsed: SeedType = s.parse().unwrap();
             assert_eq!(parsed.as_str(), t.as_str());
@@ -209,7 +204,7 @@ mod tests {
 
     #[test]
     fn seed_type_unsupported_errors() {
-        let err = "windows".parse::<SeedType>().unwrap_err();
+        let err = "service".parse::<SeedType>().unwrap_err();
         assert!(
             err.to_string().contains("unsupported seed type"),
             "unexpected error: {err}"
@@ -229,7 +224,6 @@ mod tests {
         );
         assert_eq!(SeedType::Package.into_api(), types::SeedSeedType::Package);
         assert_eq!(SeedType::Devshell.into_api(), types::SeedSeedType::Devshell);
-        assert_eq!(SeedType::Service.into_api(), types::SeedSeedType::Service);
     }
 
     #[test]
@@ -271,7 +265,7 @@ mod tests {
         let dir = tempdir("precheck-registration-only");
         let file = dir.join("artifact");
         std::fs::write(&file, "").unwrap();
-        for seed_type in [SeedType::Package, SeedType::Devshell, SeedType::Service] {
+        for seed_type in [SeedType::Package, SeedType::Devshell] {
             assert!(precheck(&dir.join("missing"), seed_type).is_err());
             precheck(&dir, seed_type).unwrap();
             precheck(&file, seed_type).unwrap();

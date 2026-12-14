@@ -35,7 +35,7 @@ defmodule SowerClientTest do
     end
 
     test "casts every supported seed type and preserves string-keyed tags", %{payload: payload} do
-      for seed_type <- ["nixos", "home-manager", "nix-darwin", "service"],
+      for seed_type <- ["nixos", "home-manager", "nix-darwin", "package", "devshell"],
           tags <- [payload["tags"], %{}, %{"empty" => "", "" => "value"}] do
         input = %{payload | "seed_type" => seed_type, "tags" => tags}
 
@@ -65,7 +65,7 @@ defmodule SowerClientTest do
         assert {:error, _} = SeedManifest.cast(%{payload | "name" => name})
       end
 
-      for seed_type <- ["", "unknown", :nixos, 7, []] do
+      for seed_type <- ["", "unknown", "service", :nixos, 7, []] do
         assert {:error, _} = SeedManifest.cast(%{payload | "seed_type" => seed_type})
       end
 

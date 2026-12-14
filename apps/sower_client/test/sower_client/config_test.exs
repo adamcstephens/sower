@@ -354,12 +354,13 @@ defmodule SowerClient.ConfigTest do
       config =
         load_subscriptions(%{
           "worker" =>
-            Map.put(profile_subscription("service"), "restart_units", ["worker@blue.service"]),
-          "tools" => profile_subscription("package"),
+            Map.put(profile_subscription("package"), "restart_units", ["worker@blue.service"]),
+          "tools" => Map.put(profile_subscription("package"), "seed_name", "tools"),
           "shell" => profile_subscription("devshell")
         })
 
       assert config.restart_units == %{"worker" => ["worker@blue.service"]}
+      assert Enum.any?(config.subscriptions, &(&1.name == "worker" and &1.seed_name == "tool"))
       refute Jason.encode!(config.subscriptions) =~ "restart_units"
       refute Jason.encode!(config.subscriptions) =~ "worker@blue.service"
     end
@@ -411,9 +412,9 @@ defmodule SowerClient.ConfigTest do
             {%{"a" => sub, "b" => sub}, ~r/duplicate.*package/},
             {%{"../escape" => sub}, ~r/invalid profile subscription name/},
             {%{"a" => Map.put(sub, "rules", [])}, ~r/system/},
-            {%{"a" => Map.put(sub, "restart_units", [])}, ~r/only service/},
-            {%{"a" => Map.put(profile_subscription("service"), "restart_units", ["*.service"])},
-             ~r/literal systemd/}
+            {%{"a" => Map.put(profile_subscription("devshell"), "restart_units", [])},
+             ~r/only package/},
+            {%{"a" => Map.put(sub, "restart_units", ["*.service"])}, ~r/literal systemd/}
           ] do
         assert_raise ArgumentError, message, fn -> load_subscriptions(subscriptions) end
       end

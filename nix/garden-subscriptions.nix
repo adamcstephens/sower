@@ -14,7 +14,6 @@ let
       builtins.elem (sub.seed_type or null) [
         "package"
         "devshell"
-        "service"
       ]
     ) (normalize subscriptions);
   system = pkgs.stdenv.hostPlatform.system;
@@ -39,7 +38,7 @@ let
     sub:
     !(sub ? restart_units)
     || (
-      sub.seed_type or null == "service"
+      sub.seed_type or null == "package"
       && builtins.isList sub.restart_units
       && lib.all literalUnit sub.restart_units
     );
@@ -50,11 +49,11 @@ in
     type = lib.types.either (lib.types.attrsOf json) (lib.types.listOf json);
     default = { };
     description = ''
-      Garden subscriptions keyed by name. Package, devshell and service subscriptions
+      Garden subscriptions keyed by name. Package and devshell subscriptions
       require an explicit system equality rule matching ${pkgs.stdenv.hostPlatform.system}.
-      Service subscriptions may set restart_units to exact names of existing local
+      Package subscriptions may set restart_units to exact names of existing local
       systemd units to try-reload-or-restart after installation.
-      NixOS, Home Manager, package, devshell and service subscriptions may set
+      NixOS, Home Manager, package and devshell subscriptions may set
       retention.keep_generations to a positive integer and retention.schedule to
       a five-field cron expression (default: 0 0 * * *). Retention is local and
       opt-in; explicit limits for the same profile must agree and schedules are
@@ -68,7 +67,7 @@ in
       )) "Profile subscriptions need a safe name and the rule ${hostRule}";
       assert lib.assertMsg (lib.all validRestarts (
         normalize subscriptions
-      )) "Only service subscriptions may set restart_units, a list of literal systemd unit names";
+      )) "Only package subscriptions may set restart_units, a list of literal systemd unit names";
       subscriptions;
   };
 }

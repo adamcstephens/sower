@@ -377,15 +377,29 @@ directory as a NAR. The wrapper itself contains no CI-specific files.
 Local `sower build --seed` recognizes canonical `nixos/`, `home/`, and
 custom `seed/` jobs, including qualified flake attributes such as
 `packages.<system>.nixos/<name>` and quoted components such as
-`sowerJobs.<system>."seed/service.example"`. Dots inside quoted names remain
+`sowerJobs.<system>."seed/tool.example"`. Dots inside quoted names remain
 part of the job name. Custom producers expose a wrapper as
 `seed/<job>` using `mkSeed { pkgs; name; type; target; tags; }` or independently
 emitting the same version-1 `seed.json` contract while retaining the target
 in the wrapper closure. Ordinary package outputs are not probed for JSON.
-Registration reads `<build.store_path>/seed.json`, validates the complete
+Wrapper registration reads `<build.store_path>/seed.json`, validates the complete
 version-1 manifest, and registers its `artifact`, never the wrapper path.
 Tags retain CLI, intrinsic manifest, then repository composition order;
 `--non-authoritative` retains its existing registration semantics.
+
+Generated `seed/package/<name>` wrappers publish `package` seeds with `system`
+and `attr` tags identifying `packages.<system>.<name>`. The package needs no
+Sower metadata. A garden selects the upstream `seed_name` independently of
+its local subscription name, which names the installed profile. Only package
+subscriptions may set `restart_units`. After installing the profile, Garden
+runs `try-reload-or-restart` for those local units; staging does not touch them.
+
+An explicit `sower build --seed` request for `packages.<system>.<name>`
+registers the package output directly, without a wrapper. Discovering a
+package while evaluating a wider selection does not register it. Package
+builds use `repo` and `git_rev` for known source and revision. For an already
+built store path, supply `repo`, `git_rev`, `attr` and `system` explicitly
+with repeated `sower seed --type package submit --tag` options.
 
 Binary-cache publication uploads the wrapper's recursive closure, including
 the manifest target and its dependencies. Gardens download and activate the

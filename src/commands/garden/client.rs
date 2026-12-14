@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn log_frames_preserve_seed_lines_and_flush_before_results() {
         let mut reader = Cursor::new(
-            r#"{"kind":"ok","progress":{"event":"queued","deployment_id":"d","seeds":[{"sid":"a","name":"web","seed_type":"service"},{"sid":"b","name":"db","seed_type":"service"}]}}
+            r#"{"kind":"ok","progress":{"event":"queued","deployment_id":"d","seeds":[{"sid":"a","name":"web","seed_type":"package"},{"sid":"b","name":"db","seed_type":"package"}]}}
 {"kind":"ok","progress":{"event":"log","sid":"a","sequence":1,"output":"start"}}
 {"kind":"ok","progress":{"event":"log","sid":"b","sequence":1,"output":"ready\n"}}
 {"kind":"ok","progress":{"event":"log","sid":"a","sequence":2,"output":"ing\nfinished\nlast"}}

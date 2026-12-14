@@ -4,7 +4,7 @@ defmodule SowerClient.Seed do
   use SowerClient.Schema
   use SowerClient.ChannelMessage, event: "get:seed"
 
-  @profile_types ["service", "package", "devshell"]
+  @profile_types ["package", "devshell"]
   @seed_types ["nixos", "home-manager", "nix-darwin"] ++ @profile_types
 
   OpenApiSpex.schema(%{
@@ -63,7 +63,9 @@ defmodule SowerClient.Seed do
 
   def negotiated_profile_types(_), do: []
 
-  def supported_target?(type, profile_types), do: not profile_type?(type) or type in profile_types
+  def supported_target?(type, profile_types) do
+    is_seed_type?(type) and (not profile_type?(type) or type in profile_types)
+  end
 
   def get(sid) when is_binary(sid) do
     get(SowerClient.ApiClient.new(), sid)

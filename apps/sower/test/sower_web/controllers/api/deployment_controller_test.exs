@@ -341,7 +341,7 @@ defmodule SowerWeb.Api.DeploymentControllerTest do
       user: user,
       garden: garden
     } do
-      seed = seed_fixture(%{seed_type: "service"})
+      seed = seed_fixture(%{seed_type: "package"})
 
       {:ok, _ref} =
         Presence.track(self(), "garden:presence", garden.sid, %{direct_override: true})

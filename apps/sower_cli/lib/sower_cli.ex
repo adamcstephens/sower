@@ -153,7 +153,8 @@ defmodule SowerCli do
             seed: [
               short: "-s",
               long: "--seed",
-              help: "Full pipeline: build, push, and register with server"
+              help:
+                "Build and push, then register seed wrappers or an explicit packages.<system>.<name> flake output"
             ],
             use_eval_cache: [
               long: "--use-eval-cache",

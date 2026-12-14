@@ -432,7 +432,7 @@ defmodule SowerClient.Orchestration.Subscription.PolicyTest do
 
     @tag :capture_log
     test "profile subscriptions may stage or activate, never restart or deploy directly" do
-      for type <- ["service", "package", "devshell"] do
+      for type <- ["package", "devshell"] do
         assert {:allow, :activate} = Policy.evaluate([], :manual, @now, type)
         assert {:allow, :stage} = Policy.evaluate([%{actions: ["stage"]}], :realtime, @now, type)
         assert :deny = Policy.evaluate([%{actions: ["restart"]}], :manual, @now, type)

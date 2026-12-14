@@ -75,5 +75,4 @@ beamPackages.mixRelease rec {
   };
 
   meta.mainProgram = "sower-server";
-  meta.sower.seed.type = "service";
 }

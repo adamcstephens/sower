@@ -35,7 +35,7 @@ assert nixos == {
 assert overridden == {
     **manifest,
     "name": "overridden",
-    "seed_type": "service",
+    "seed_type": "package",
     "tags": {
         "system": "overridden-system",
         "nixos_version": "overridden-version",
@@ -52,15 +52,16 @@ assert home == {
         "release": "26.11",
     },
 }
-for wrapper, name, kind in zip(
-    sys.argv[9:], ("example", "daemon", "example"),
-    ("package", "service", "devshell"), strict=True,
-):
+for wrapper, kind in zip(sys.argv[9:], ("package", "devshell"), strict=True):
     generated = json.loads((pathlib.Path(wrapper) / "seed.json").read_text())
+    tags = {"system": system}
+    if kind == "package":
+        tags["attr"] = f"packages.{system}.example"
     assert generated == {
         **manifest,
-        "name": name,
+        "name": "example",
         "seed_type": kind,
+        "tags": tags,
     }
 validator = jsonschema.Draft7Validator(schema)
 for generated in (manifest, nixos, overridden, home):
@@ -76,6 +77,7 @@ for change in (
     {"tags": {"bad": 3}},
     {"artifact": "relative/path"},
     {"seed_type": "unknown"},
+    {"seed_type": "service"},
 ):
     assert not validator.is_valid({**manifest, **change}), change
 for missing in ("name", "seed_type", "artifact", "tags"):

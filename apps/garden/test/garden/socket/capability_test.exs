@@ -20,19 +20,21 @@ defmodule Garden.Socket.CapabilityTest do
 
     assert payload == %{
              direct_override: true,
-             subscription_profile_types: ["service", "package", "devshell"]
+             subscription_profile_types: ["package", "devshell"]
            }
   end
 
-  test "a package-only server cannot enable local service subscriptions" do
-    reply = %{"conn_sid" => "connection", "subscription_profile_types" => ["package", "devshell"]}
+  test "ignores the removed service capability and does not sync unsupported devshells" do
+    reply = %{"conn_sid" => "connection", "subscription_profile_types" => ["package", "service"]}
 
     assert {:ok, socket} =
              Garden.Socket.handle_join("garden:peer", reply, Slipstream.new_socket())
 
+    assert socket.assigns.subscription_profile_types == ["package"]
+
     subscriptions =
       Enum.map(
-        ["package", "service", "devshell"],
+        ["package", "devshell"],
         &%SowerClient.Orchestration.Subscription{seed_type: &1}
       )
 
@@ -42,6 +44,6 @@ defmodule Garden.Socket.CapabilityTest do
         socket.assigns.subscription_profile_types
       )
 
-    assert Enum.map(synced, & &1.seed_type) == ["package", "devshell"]
+    assert Enum.map(synced, & &1.seed_type) == ["package"]
   end
 end

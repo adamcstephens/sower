@@ -1,7 +1,7 @@
 defmodule Garden.Seed do
   @moduledoc """
   Activates NixOS and home-manager seeds via the activator. Subscription profiles
-  use native Nix generations owned by the garden; service unit actions come only
+  use native Nix generations owned by the garden. Package unit actions come only
   from local configuration and are retried independently of generation changes.
   """
 
@@ -68,7 +68,7 @@ defmodule Garden.Seed do
            run_command("nix-env", ["--profile", profile, "--set", seed.artifact], on_output, cmd) do
       units = Map.get(config.restart_units, sub.name, [])
 
-      if seed.seed_type == "service" and units != [] do
+      if seed.seed_type == "package" and units != [] do
         scope = if config.systemd_scope == "user", do: ["--user"], else: []
         reload_units(units, scope, installed, on_output, cmd)
       else

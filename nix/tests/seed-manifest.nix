@@ -27,7 +27,7 @@ let
           _module.args.pkgs = pkgs;
           sower.seed.meta = {
             name = "overridden";
-            seed_type = "service";
+            seed_type = "package";
             tags = {
               system = "overridden-system";
               nixos_version = "overridden-version";
@@ -74,7 +74,6 @@ let
     }).${system};
   homeSeed = homeJobs."home/example";
   seedArgs = { inherit pkgs system; };
-  serviceTarget = target.overrideAttrs { meta.sower.seed.type = "service"; };
   shellTarget = outputSystem: pkgs.mkShell { name = "seed-example-shell-${outputSystem}"; };
   systems = [
     "aarch64-linux"
@@ -98,14 +97,12 @@ let
               {
                 _module.args.pkgs = pkgs;
                 packages.example = target;
-                packages.daemon = serviceTarget;
                 devShells.example = shellTarget system;
               };
           };
     in
     fixture.sowerJobs;
   rawJobs = {
-    "packages/daemon" = serviceTarget;
     "packages/example" = target;
   };
   packageSeeds = outputSystem: {
@@ -114,11 +111,6 @@ let
         inherit pkgs;
         system = outputSystem;
       } "example" target).value;
-    "seed/service/daemon" =
-      (sowerLib.mkSeedPackage {
-        inherit pkgs;
-        system = outputSystem;
-      } "daemon" serviceTarget).value;
   };
   shellSeeds = outputSystem: {
     "seed/devshell/example" =
@@ -138,9 +130,6 @@ let
       drvPaths = builtins.mapAttrs (_: job: job.drvPath);
     in
     builtins.mapAttrs (_: drvPaths) actual == pkgs.lib.genAttrs systems (s: drvPaths (expected s));
-  invalid = sowerLib.mkSeedPackage seedArgs "invalid" (
-    target.overrideAttrs { meta.sower.seed.type = "daemon"; }
-  );
   closure = pkgs.closureInfo {
     rootPaths = [
       seed
@@ -182,7 +171,6 @@ assert checkJobs (evaluateJobs {
 assert checkJobs both (
   s: rawJobs // { "devshells/example" = shellTarget s; } // packageSeeds s // shellSeeds s
 );
-assert !(builtins.tryEval invalid.value.drvPath).success;
 assert
   !(builtins.tryEval (sowerLib.mkSeedNixos "unsupported" unsupportedMeta).value.drvPath).success;
 assert !(builtins.tryEval (builtins.deepSeq unsupportedOption true)).success;
@@ -192,7 +180,7 @@ pkgs.stdenv.mkDerivation {
   nativeBuildInputs = [ check ];
   installPhase = ''
     check-seed-manifest "${seed}" "${target}" "${../seed-manifest.schema.json}" "${nixosSeed}" "${homeSeed}" "${system}" "${overrideSeed}" "${closure}/store-paths" \
-      "${hostJobs."seed/package/example"}" "${hostJobs."seed/service/daemon"}" "${shell}"
+      "${hostJobs."seed/package/example"}" "${shell}"
     touch "$out"
   '';
 }

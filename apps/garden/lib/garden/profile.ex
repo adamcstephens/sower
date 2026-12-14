@@ -41,7 +41,7 @@ defmodule Garden.Profile do
   For nixos subscriptions: generates target with system profile path.
   For home-manager subscriptions: extracts username from rules and generates
   profile path for each unique user.
-  Package, devshell and service subscriptions have individual profiles under the
+  Package and devshell subscriptions have individual profiles under the
   configured profiles directory, keyed by seed type and local subscription name.
 
   ## Examples

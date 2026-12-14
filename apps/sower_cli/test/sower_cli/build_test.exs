@@ -106,6 +106,71 @@ defmodule SowerCli.BuildTest do
     end
   end
 
+  @tag :nix
+  test "flake publication pins the evaluated repository, not the CLI checkout", %{dir: dir} do
+    File.write!(Path.join(dir, "flake.nix"), "{ outputs = { self }: { revision = self.rev; }; }")
+    {_, 0} = System.cmd("git", ["init", "--quiet"], cd: dir)
+    {_, 0} = System.cmd("git", ["add", "flake.nix"], cd: dir)
+
+    {_, 0} =
+      System.cmd(
+        "git",
+        [
+          "-c",
+          "user.name=test",
+          "-c",
+          "user.email=test@example.org",
+          "commit",
+          "--quiet",
+          "--no-gpg-sign",
+          "--message",
+          "fixture"
+        ],
+        cd: dir
+      )
+
+    {rev, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: dir)
+    revision = String.trim(rev)
+    request = Nix.Eval.Request.parse("git+file://#{dir}#revision")
+
+    ExUnit.CaptureIO.capture_io(fn ->
+      assert {:ok, locked, tags} = SowerCli.Repo.prepare_source(request)
+
+      assert Map.new(tags, &{&1.key, &1.value}) == %{
+               "repo" => "file://#{dir}",
+               "git_rev" => revision
+             }
+
+      assert locked.path =~ revision
+
+      assert {^revision, 0} =
+               System.cmd("nix", ["eval", "--raw", Nix.Eval.Request.to_flake_uri(locked)])
+    end)
+  end
+
+  test "only explicitly selected flake packages publish without a manifest" do
+    attr = ~s(packages.aarch64-linux."tool.v2")
+    request = %Nix.Eval.Request{type: :flake, attr: attr}
+    eval = %Nix.Eval{request: request, output: %{"system" => "aarch64-linux"}}
+    build = %Nix.Build{eval: eval, store_path: @artifact, status: :ok}
+    state = %{state([build]) | request: request}
+    repo_tags = [%SowerClient.SeedTag{key: "git_rev", value: "abc"}]
+
+    assert [{:ok, seed}] = Build.seed_candidates(state, repo_tags)
+    assert {seed.name, seed.seed_type, seed.artifact} == {"tool.v2", "package", @artifact}
+
+    assert Map.new(seed.tags, &{&1.key, &1.value}) == %{
+             "attr" => attr,
+             "source" => "cli",
+             "git_rev" => "abc",
+             "system" => "aarch64-linux"
+           }
+
+    for unselected <- [%{request | attr: "packages.aarch64-linux"}, %{request | type: :path}] do
+      assert [:skip] = Build.seed_candidates(%{state | request: unselected}, [])
+    end
+  end
+
   test "ordinary jobs and obsolete namespaces do not register", %{dir: dir} do
     write_manifest(dir)
 

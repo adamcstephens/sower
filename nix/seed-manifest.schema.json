@@ -9,7 +9,7 @@
     "name": {"type": "string", "minLength": 1},
     "seed_type": {
       "type": "string",
-      "enum": ["nixos", "home-manager", "nix-darwin", "service", "package", "devshell"]
+      "enum": ["nixos", "home-manager", "nix-darwin", "package", "devshell"]
     },
     "artifact": {
       "type": "string",

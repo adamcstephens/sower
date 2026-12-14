@@ -123,16 +123,16 @@ defmodule Garden.SeedTest do
   end
 
   @tag :tmp_dir
-  test "a service retries only the configured units after a successful native switch", %{
+  test "a package retries only the configured units after a successful native switch", %{
     tmp_dir: root
   } do
     payload = Path.join(root, "service-binary")
     File.write!(payload, "build one")
     {store_path, 0} = System.cmd("nix-store", ["--add", payload])
     artifact = String.trim(store_path)
-    seed = %ClientSeed{name: "remote-name", seed_type: "service", artifact: artifact}
-    sub = %SowerClient.Orchestration.Subscription{name: "local-name", seed_type: "service"}
-    profile = Path.join([root, "service", "local-name", "profile"])
+    seed = %ClientSeed{name: "remote-name", seed_type: "package", artifact: artifact}
+    sub = %SowerClient.Orchestration.Subscription{name: "local-name", seed_type: "package"}
+    profile = Path.join([root, "package", "local-name", "profile"])
 
     config = %SowerClient.Config{
       profiles_directory: root,
@@ -177,11 +177,11 @@ defmodule Garden.SeedTest do
   @tag :tmp_dir
   test "a failed profile switch never requests a service action", %{tmp_dir: root} do
     seed = %ClientSeed{
-      seed_type: "service",
+      seed_type: "package",
       artifact: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-svc"
     }
 
-    sub = %SowerClient.Orchestration.Subscription{name: "svc", seed_type: "service"}
+    sub = %SowerClient.Orchestration.Subscription{name: "svc", seed_type: "package"}
 
     config = %SowerClient.Config{
       profiles_directory: root,

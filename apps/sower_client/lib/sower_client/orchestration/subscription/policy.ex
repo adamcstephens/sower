@@ -16,8 +16,7 @@ defmodule SowerClient.Orchestration.Subscription.Policy do
     "nix-darwin" => ["stage", "activate", "restart"],
     "home-manager" => ["stage", "activate"],
     "package" => ["stage", "activate"],
-    "devshell" => ["stage", "activate"],
-    "service" => ["stage", "activate"]
+    "devshell" => ["stage", "activate"]
   }
 
   # Highest disruption first

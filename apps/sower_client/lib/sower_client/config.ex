@@ -3,8 +3,9 @@ defmodule SowerClient.Config do
   Shared configuration for Sower tools (garden, CLI).
 
   Supports `_file` suffix for reading secrets from files.
-  Profile subscriptions require an explicit system equality rule. Service restart units
-  and generation retention are local settings, separate from subscriptions sent to the server.
+  Profile subscriptions require an explicit system equality rule. Package subscriptions
+  can configure systemd units to reload or restart after activation. These units and
+  generation retention are local settings, separate from subscriptions sent to the server.
 
   Default config location: `~/.config/sower/client.json` or `/etc/sower/client.json`
   """
@@ -70,7 +71,8 @@ defmodule SowerClient.Config do
         readOnly: true,
         default: %{},
         additionalProperties: %Schema{type: :array, items: %Schema{type: :string}},
-        description: "Local restart units indexed by subscription name"
+        description:
+          "Local systemd units to reload or restart, indexed by package subscription name"
       },
       retention: %Schema{
         type: :object,
@@ -463,7 +465,7 @@ defmodule SowerClient.Config do
       {:absent, sub} ->
         {sub, units}
 
-      {values, %{"seed_type" => "service", "name" => name} = sub} ->
+      {values, %{"seed_type" => "package", "name" => name} = sub} ->
         unless is_list(values) && Enum.all?(values, &literal_unit?/1) do
           raise ArgumentError, "#{name}: restart_units must list literal systemd unit names"
         end
@@ -471,7 +473,7 @@ defmodule SowerClient.Config do
         {sub, Map.put(units, name, values)}
 
       _ ->
-        raise ArgumentError, "only service subscriptions may specify restart_units"
+        raise ArgumentError, "only package subscriptions may specify restart_units"
     end
   end
 

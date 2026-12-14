@@ -24,7 +24,7 @@ pub struct BuildArgs {
     #[arg(long, short = 'p')]
     push: bool,
 
-    /// Full pipeline: build, push, and register with server.
+    /// Build and push, then register seed wrappers or an explicit packages.<system>.<name> flake output.
     #[arg(long, short = 's')]
     seed: bool,
 

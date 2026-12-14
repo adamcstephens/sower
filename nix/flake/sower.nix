@@ -26,7 +26,7 @@ in
       devshells.enable = lib.mkEnableOption "building devshells and their seed manifests";
       home-manager.enable = lib.mkEnableOption "building home-manager configurations";
       nixos.enable = lib.mkEnableOption "building nixos configurations";
-      packages.enable = lib.mkEnableOption "building packages and their package or service seed manifests";
+      packages.enable = lib.mkEnableOption "building packages and their seed manifests";
     };
   };
 

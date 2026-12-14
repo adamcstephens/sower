@@ -76,7 +76,7 @@ testers.runNixOSTest {
           "sower-profile-fixture@stopped.service"
         ];
         recordReload = pkgs.writeShellScript "record-profile-fixture-reload" ''
-          ${pkgs.lib.getExe' pkgs.coreutils "cat"} ${profileRoot}/service/installed-service/profile/marker > "/run/sower-profile-fixture-$1/reloaded"
+          ${pkgs.lib.getExe' pkgs.coreutils "cat"} ${profileRoot}/package/installed-service/profile/marker > "/run/sower-profile-fixture-$1/reloaded"
         '';
       in
       {
@@ -136,10 +136,10 @@ testers.runNixOSTest {
                   };
                   installed-package = profileSubscription "package" "fixture-package" "activate";
                   installed-devshell = profileSubscription "devshell" "fixture-devshell" "activate";
-                  installed-service = profileSubscription "service" "fixture-service" "activate" // {
+                  installed-service = profileSubscription "package" "fixture-service" "activate" // {
                     restart_units = restartUnits;
                   };
-                  staged-service = profileSubscription "service" "fixture-staged" "stage" // {
+                  staged-service = profileSubscription "package" "fixture-staged" "stage" // {
                     restart_units = restartUnits;
                   };
                 };
@@ -805,20 +805,20 @@ testers.runNixOSTest {
               result = json.loads(server.succeed(api("GET", deployment)))
               assert result["result"] == "success", result
 
-          deploy_fixture("staged", "service")
+          deploy_fixture("staged", "package")
           server.succeed(f"nix-store --check-validity {shlex.quote(fixtures['staged'])}")
-          staged_profile = "${profileRoot}/service/staged-service/profile"
+          staged_profile = "${profileRoot}/package/staged-service/profile"
           server.succeed(f"test ! -e {staged_profile} && test ! -L {staged_profile}")
           server.succeed(f"test ! -e {reloaded}")
 
-          for seed_type in ("package", "devshell", "service"):
-              deploy_fixture(seed_type, seed_type)
-              profile = f"${profileRoot}/{seed_type}/installed-{seed_type}/profile"
+          for fixture, seed_type in (("package", "package"), ("devshell", "devshell"), ("service", "package")):
+              deploy_fixture(fixture, seed_type)
+              profile = f"${profileRoot}/{seed_type}/installed-{fixture}/profile"
               server.succeed(
                   f"test -L {profile} && test \"$(readlink -f {profile})\""
-                  f" = {shlex.quote(fixtures[seed_type])}",
+                  f" = {shlex.quote(fixtures[fixture])}",
               )
-              if seed_type != "service":
+              if fixture != "service":
                   server.succeed(f"test ! -e {reloaded}")
 
           server.succeed(f"test \"$(cat {reloaded})\" = canonical-service")
