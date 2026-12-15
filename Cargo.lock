@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "sower"
-version = "0.13.6"
+version = "0.13.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2137,7 +2137,7 @@ dependencies = [
 
 [[package]]
 name = "sower-guest"
-version = "0.13.6"
+version = "0.13.7"
 dependencies = [
  "rustix",
  "serde_json",
