@@ -70,6 +70,22 @@ defmodule SowerWeb.Router do
       live "/forges/:sid/edit", Forge.ConnectionLive.Index, :edit
       live "/forges/:sid/show/edit", Forge.ConnectionLive.Show, :edit
 
+      live "/integrations", Integrations.ConnectionLive.Index, :index
+      live "/integrations/new", Integrations.ConnectionLive.Index, :new
+      live "/integrations/:sid/edit", Integrations.ConnectionLive.Index, :edit
+      live "/integrations/:sid", Integrations.CircusLive.Browse, :projects
+      live "/integrations/:sid/projects/:project_id", Integrations.CircusLive.Browse, :jobsets
+
+      live "/integrations/:sid/projects/:project_id/jobsets/:jobset_id",
+           Integrations.CircusLive.Browse,
+           :evaluations
+
+      live "/integrations/:sid/evaluations/:evaluation_id",
+           Integrations.CircusLive.Browse,
+           :builds
+
+      live "/integrations/:sid/builds/:build_id", Integrations.CircusLive.Browse, :build
+
       live "/seeds", SeedLive.Index, :index
       live "/seeds/:sid", SeedLive.Show, :show
 

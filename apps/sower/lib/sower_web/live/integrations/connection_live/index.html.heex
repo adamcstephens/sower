@@ -1,0 +1,90 @@
+<Layouts.app
+  flash={@flash}
+  current_user={@current_user}
+  nav_section={:integrations}
+  sidebar_state={@sidebar_state}
+>
+  <.header>
+    Integrations
+    <:subtitle>Connect Circus to browse projects and build outputs.</:subtitle>
+    <:actions>
+      <.link
+        patch={~p"/integrations/new"}
+        class="rounded-md border border-line-strong bg-control px-3 py-1.5 text-sm font-semibold leading-6 text-control-fg hover:bg-accent-solid hover:text-accent-solid-fg"
+      >
+        Add connection
+      </.link>
+    </:actions>
+  </.header>
+
+  <p :if={@connections == []} class="mt-6 text-sm text-content-muted">
+    No connections yet.
+  </p>
+  <ul
+    :if={@connections != []}
+    id="connections"
+    class="mt-6 divide-y divide-hairline rounded-lg border border-hairline bg-surface"
+  >
+    <li
+      :for={connection <- @connections}
+      id={"connection-#{connection.sid}"}
+      class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div class="min-w-0">
+        <h2 class="break-words font-medium text-content-strong">{connection.name}</h2>
+        <p class="break-all text-sm text-content-muted">{connection.base_url}</p>
+      </div>
+      <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        <.link
+          navigate={~p"/integrations/#{connection.sid}"}
+          class="text-accent-link hover:underline"
+        >
+          Browse
+        </.link>
+        <button
+          type="button"
+          phx-click="test"
+          phx-value-sid={connection.sid}
+          disabled={@testing_sid != nil}
+          class="hover:underline disabled:opacity-50"
+        >
+          {if @testing_sid == connection.sid, do: "Testing…", else: "Test"}
+        </button>
+        <.link patch={~p"/integrations/#{connection.sid}/edit"} class="hover:underline">Edit</.link>
+        <button
+          type="button"
+          phx-click="delete"
+          phx-value-sid={connection.sid}
+          data-confirm="Remove this Circus connection?"
+          class="text-danger hover:underline"
+        >
+          Delete
+        </button>
+      </div>
+    </li>
+  </ul>
+
+  <.modal :if={@form} id="connection-modal" show on_cancel={JS.patch(~p"/integrations")}>
+    <.header>{@page_title}</.header>
+    <.simple_form for={@form} id="connection-form" phx-submit="save">
+      <.input field={@form[:name]} type="text" label="Name" />
+      <.input field={@form[:base_url]} type="url" label="Circus base URL" />
+      <p class="text-sm text-content-muted">
+        Include any reverse proxy path prefix, but omit <code>/api/v1</code>.
+      </p>
+      <.input
+        field={@form[:api_key]}
+        type="password"
+        label="Read-only API key"
+        value=""
+        autocomplete="new-password"
+      />
+      <p :if={@live_action == :edit} class="text-sm text-content-muted">
+        Leave blank to keep the current key. Enter a new key if you change the base URL.
+      </p>
+      <:actions>
+        <.button phx-disable-with="Saving…">Save connection</.button>
+      </:actions>
+    </.simple_form>
+  </.modal>
+</Layouts.app>

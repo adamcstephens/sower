@@ -31,6 +31,7 @@ defmodule Sower.MixProject do
       {:argon2_elixir, "~> 5.0.0", override: true},
       {:bandit, "~> 1.0"},
       {:boruta, "~> 2.3"},
+      {:circus, in_umbrella: true},
       {:fields, "~> 2.12"},
       {:cuid2_ex, "~> 0.2.0"},
       {:oban, "~> 2.21"},

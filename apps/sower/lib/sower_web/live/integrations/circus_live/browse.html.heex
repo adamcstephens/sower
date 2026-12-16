@@ -1,0 +1,195 @@
+<Layouts.app
+  flash={@flash}
+  current_user={@current_user}
+  nav_section={:integrations}
+  sidebar_state={@sidebar_state}
+  crumbs={[
+    {"Integrations", ~p"/integrations"},
+    {@connection.name, ~p"/integrations/#{@connection.sid}"},
+    @page_title
+  ]}
+>
+  <.header>{@page_title}</.header>
+
+  <.async_result :let={data} assign={@browser}>
+    <:loading>
+      <p role="status" class="mt-8 text-sm text-content-muted">Loading from Circus…</p>
+    </:loading>
+    <:failed :let={failure}>
+      <p role="alert" class="mt-8 text-sm text-danger">{message(failure)}</p>
+      <.back navigate={~p"/integrations"}>Back to integrations</.back>
+    </:failed>
+    <div
+      id="circus-browser"
+      class="[&_th]:whitespace-nowrap max-sm:[&_th]:pr-2 max-sm:[&_td>div]:pr-2"
+    >
+      <%= case @live_action do %>
+        <% :projects -> %>
+          <.table :if={data.page.items != []} id="projects" rows={data.page.items}>
+            <:col :let={project} label="Project">
+              <.link
+                patch={~p"/integrations/#{@connection.sid}/projects/#{project.id}"}
+                class="block [overflow-wrap:anywhere] text-accent-link hover:underline"
+              >{project.name}</.link>
+            </:col>
+            <:col :let={project} label="Repository">
+              <span class="break-all">{project.repository_url}</span>
+            </:col>
+          </.table>
+        <% :jobsets -> %>
+          <h2 class="mt-6 font-semibold [overflow-wrap:anywhere]">{data.project.name}</h2>
+          <p class="break-all text-sm text-content-muted">{data.project.repository_url}</p>
+          <.table :if={data.page.items != []} id="jobsets" rows={data.page.items}>
+            <:col :let={jobset} label="Jobset">
+              <.link
+                patch={
+                  ~p"/integrations/#{@connection.sid}/projects/#{data.project.id}/jobsets/#{jobset.id}"
+                }
+                class="block [overflow-wrap:anywhere] text-accent-link hover:underline"
+              >{jobset.name}</.link>
+              <span :if={!jobset.enabled} class="text-content-muted">Disabled</span>
+            </:col>
+            <:col :let={jobset} label="Source">
+              <span class="[overflow-wrap:anywhere]">
+                <span :if={jobset.branch} class="block">Branch: {jobset.branch}</span>
+                <span :if={jobset.branch_pattern} class="block">Branches: {jobset.branch_pattern}</span>
+                <span :if={jobset.tag_pattern} class="block">Tags: {jobset.tag_pattern}</span>
+                <span class="text-content-muted">{jobset.trigger_mode}</span>
+              </span>
+            </:col>
+            <:col :let={jobset} label="Expression" hide_on={:sm}>
+              <code class="[overflow-wrap:anywhere]">{jobset.nix_expression}</code>
+            </:col>
+            <:col :let={jobset} label="Systems">{Enum.join(jobset.systems || [], ", ")}</:col>
+          </.table>
+        <% :evaluations -> %>
+          <h2 class="mt-6 font-semibold [overflow-wrap:anywhere]">{data.jobset.name}</h2>
+          <.table :if={data.page.items != []} id="evaluations" rows={data.page.items}>
+            <:col :let={evaluation} label="Commit">
+              <.link
+                patch={
+                  ~p"/integrations/#{@connection.sid}/evaluations/#{evaluation.id}?project=#{data.jobset.project_id}"
+                }
+                title={evaluation.commit_hash}
+                class="block font-mono text-accent-link hover:underline"
+              >{String.slice(evaluation.commit_hash, 0, 8)}</.link>
+            </:col>
+            <:col :let={evaluation} label="Source">
+              <span class="[overflow-wrap:anywhere]">{source_label(evaluation)}</span>
+            </:col>
+            <:col :let={evaluation} label="Status">
+              <span class="whitespace-nowrap">{evaluation.status}</span>
+            </:col>
+            <:col :let={evaluation} label="Evaluated" hide_on={:sm}>
+              {evaluation.evaluation_time}
+            </:col>
+          </.table>
+        <% :builds -> %>
+          <.provenance evaluation={data.evaluation} />
+          <.table :if={data.page.items != []} id="builds" rows={data.page.items}>
+            <:col :let={build} label="Job">
+              <.link
+                patch={~p"/integrations/#{@connection.sid}/builds/#{build.id}?#{query(@project)}"}
+                class="block [overflow-wrap:anywhere] text-accent-link hover:underline"
+              >{build.job_name}</.link>
+            </:col>
+            <:col :let={build} label="System">{build.system || "—"}</:col>
+            <:col :let={build} label="Status">
+              <span class="whitespace-nowrap">{build.status}</span>
+            </:col>
+            <:col :let={build} label="Attempt" hide_on={:sm}>{build.attempt}</:col>
+          </.table>
+        <% :build -> %>
+          <h2 class="mt-6 font-semibold [overflow-wrap:anywhere]">
+            {data.build.job_name} · {data.build.system || "—"}
+          </h2>
+          <p class="text-sm text-content-muted">
+            {data.build.status} · Attempt {data.build.attempt}
+          </p>
+          <.provenance evaluation={data.evaluation} />
+          <.list>
+            <:item title="Build"><code class="break-all">{data.build.id}</code></:item>
+            <:item title="Derivation"><code class="break-all">{data.build.drv_path}</code></:item>
+            <:item :if={data.build.build_output_path} title="Build output path">
+              <code class="break-all">{data.build.build_output_path}</code>
+            </:item>
+          </.list>
+          <h2 class="mt-10 font-semibold">Named outputs</h2>
+          <.table
+            :if={data.build.outputs && map_size(data.build.outputs) > 0}
+            id="outputs"
+            rows={Enum.sort(data.build.outputs)}
+          >
+            <:col :let={{name, _}} label="Name">
+              <span class="[overflow-wrap:anywhere]">{name}</span>
+            </:col>
+            <:col :let={{_, path}} label="Store path"><code class="break-all">{path}</code></:col>
+          </.table>
+          <p
+            :if={is_nil(data.build.outputs) or map_size(data.build.outputs) == 0}
+            class="mt-2 text-sm text-content-muted"
+          >
+            No named outputs reported.
+          </p>
+          <h2 class="mt-10 font-semibold">Build products</h2>
+          <p :if={data.products == []} class="mt-2 text-sm text-content-muted">
+            No products published.
+          </p>
+          <div
+            :for={product <- data.products}
+            class="mt-4 border-t border-hairline py-4 text-sm leading-6 [overflow-wrap:anywhere]"
+          >
+            <p class="font-semibold">{product.name}</p>
+            <code class="break-all">{product.path}</code>
+            <p class="text-content-muted">
+              {if product.is_directory, do: "Directory", else: "File"}
+              <span :if={product.content_type}> · {product.content_type}</span>
+              <span :if={product.file_size}> · {product.file_size} bytes</span>
+              · {product.created_at}
+            </p>
+            <p :if={product.sha256_hash} class="break-all">
+              SHA-256: <code>{product.sha256_hash}</code>
+            </p>
+          </div>
+      <% end %>
+      <p :if={data.page && data.page.items == []} class="mt-8 text-sm text-content-muted">
+        No {@live_action} on this page.
+      </p>
+      <nav
+        :if={data.page && (data.page.offset > 0 or data.page.total > data.page.limit)}
+        aria-label="Pagination"
+        class="mt-6 flex gap-5 text-sm"
+      >
+        <.link
+          :if={data.page.offset > 0}
+          patch={page_path(@path, @project, max(0, data.page.offset - data.page.limit))}
+          class="text-accent-link hover:underline"
+        >Previous</.link>
+        <span class="text-content-muted">{data.page.total} {@live_action}</span>
+        <.link
+          :if={data.page.offset + data.page.limit < data.page.total}
+          patch={page_path(@path, @project, data.page.offset + data.page.limit)}
+          class="text-accent-link hover:underline"
+        >Next</.link>
+      </nav>
+      <nav class="mt-10 text-sm font-semibold hover:underline">
+        <%= case {@live_action, @project} do %>
+          <% {:projects, _} -> %>
+            <.link navigate={~p"/integrations"}>Back to integrations</.link>
+          <% {:evaluations, _} -> %>
+            <.link patch={~p"/integrations/#{@connection.sid}/projects/#{data.jobset.project_id}"}>Back to jobsets</.link>
+          <% {:builds, project} when not is_nil(project) -> %>
+            <.link patch={
+              ~p"/integrations/#{@connection.sid}/projects/#{project}/jobsets/#{data.evaluation.jobset_id}"
+            }>Back to evaluations</.link>
+          <% {:build, _} -> %>
+            <.link patch={
+              ~p"/integrations/#{@connection.sid}/evaluations/#{data.build.evaluation_id}?#{query(@project)}"
+            }>Back to builds</.link>
+          <% _ -> %>
+            <.link patch={~p"/integrations/#{@connection.sid}"}>Back to projects</.link>
+        <% end %>
+      </nav>
+    </div>
+  </.async_result>
+</Layouts.app>

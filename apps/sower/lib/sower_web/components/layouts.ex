@@ -8,7 +8,8 @@ defmodule SowerWeb.Layouts do
   @nav_items [
     %{section: :gardens, label: "Gardens", icon: "hero-squares-2x2"},
     %{section: :seeds, label: "Seeds", icon: "hero-sparkles"},
-    %{section: :deployments, label: "Deployments", icon: "hero-rocket-launch"}
+    %{section: :deployments, label: "Deployments", icon: "hero-rocket-launch"},
+    %{section: :integrations, label: "Integrations", icon: "hero-puzzle-piece"}
     # %{section: :forges, label: "Forges", icon: "hero-cube-transparent"},
     # %{section: :caches, label: "Nix caches", icon: "hero-server-stack"}
   ]
@@ -463,6 +464,7 @@ defmodule SowerWeb.Layouts do
   defp nav_path(:gardens), do: ~p"/gardens"
   defp nav_path(:seeds), do: ~p"/seeds"
   defp nav_path(:deployments), do: ~p"/deployments"
+  defp nav_path(:integrations), do: ~p"/integrations"
   defp nav_path(:forges), do: ~p"/forges"
   defp nav_path(:caches), do: ~p"/nix/caches"
 
@@ -478,6 +480,7 @@ defmodule SowerWeb.Layouts do
   defp default_crumbs(:gardens), do: [{"Gardens", nil}]
   defp default_crumbs(:seeds), do: [{"Seeds", nil}]
   defp default_crumbs(:deployments), do: [{"Deployments", nil}]
+  defp default_crumbs(:integrations), do: [{"Integrations", nil}]
   defp default_crumbs(:forges), do: [{"Forges", nil}]
   defp default_crumbs(:caches), do: [{"Nix caches", nil}]
   defp default_crumbs(_), do: []

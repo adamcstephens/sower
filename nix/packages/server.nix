@@ -18,6 +18,7 @@ beamPackages.mixRelease rec {
   src = lib.fileset.toSource {
     root = ../..;
     fileset = lib.fileset.unions [
+      ../../apps/circus
       ../../apps/nix
       ../../apps/sower
       ../../apps/sower_client

@@ -8,6 +8,9 @@
 import Config
 
 config :sower, ecto_repos: [Sower.Repo]
+config :sower, :allow_loopback_http, config_env() in [:dev, :test]
+
+config :phoenix, :filter_parameters, ["password", "token", "api_key"]
 
 config :sower, Sower.Repo,
   migration_primary_key: [type: :identity],
