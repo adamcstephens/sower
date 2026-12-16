@@ -8,6 +8,8 @@ else
   Application.ensure_all_started([:exsync])
 end
 
+import_if_available(SowerDev, only: [circus: 0])
+
 IEx.configure(
   inspect: [
     pretty: true,

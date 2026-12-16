@@ -27,6 +27,7 @@ defmodule SowerDev.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
+      {:circus, in_umbrella: true},
       {:exsync, "~> 0.4"}
     ]
   end
