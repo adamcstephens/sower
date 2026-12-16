@@ -108,8 +108,8 @@ defmodule Sower.Orchestration.Seed do
         trigger_realtime_deploys(seed)
         {:ok, seed}
 
-      {:error, _} = error ->
-        error
+      {:error, :seed, changeset, _} ->
+        {:error, changeset}
     end
   end
 
@@ -543,6 +543,7 @@ defmodule Sower.Orchestration.Seed do
     |> cast(attrs, [:name, :seed_type, :org_id, :artifact])
     |> validate_inclusion(:seed_type, @seed_types)
     |> validate_required([:name, :seed_type, :org_id, :artifact])
-    |> unique_constraint([:name, :seed_type, :org_id, :artifact], error_key: :unique_seed)
+    |> unique_constraint(:artifact)
+    |> unique_constraint([:seed_type, :artifact, :org_id], error_key: :artifact)
   end
 end

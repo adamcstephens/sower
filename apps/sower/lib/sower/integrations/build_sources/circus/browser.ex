@@ -70,23 +70,34 @@ defmodule Sower.Integrations.BuildSources.Circus.Browser do
   end
 
   defp fetch(%Req.Request{} = client, :build, params, _opts) do
-    with {:ok, id} <- uuid(params["build_id"]),
-         {:ok, build} <- Circus.get_build(client, id),
-         {:ok, evaluation_id} <- uuid(build.evaluation_id),
-         {:ok, evaluation} <- Circus.get_evaluation(client, evaluation_id),
-         {:ok, products} <- Circus.list_build_products(client, id) do
-      {:ok, %__MODULE__{build: build, evaluation: evaluation, products: products}}
+    with {:ok, detail} <- build_detail(client, params["build_id"]),
+         {:ok, products} <- Circus.list_build_products(client, detail.build.id) do
+      {:ok, %{detail | products: products}}
     else
       {:error, _} = error -> error
     end
   end
 
-  defp uuid(id) when byte_size(id) == 36 do
+  def build_detail(%Req.Request{} = client, build_id) do
+    with {:ok, id} <- uuid(build_id),
+         {:ok, build} <- Circus.get_build(client, id),
+         true <- build.id == id,
+         {:ok, evaluation_id} <- uuid(build.evaluation_id),
+         {:ok, evaluation} <- Circus.get_evaluation(client, evaluation_id),
+         true <- evaluation.id == evaluation_id do
+      {:ok, %__MODULE__{build: build, evaluation: evaluation}}
+    else
+      false -> {:error, :not_found}
+      {:error, _} = error -> error
+    end
+  end
+
+  def uuid(id) when byte_size(id) == 36 do
     case Ecto.UUID.cast(id) do
       {:ok, uuid} -> {:ok, uuid}
       :error -> {:error, :not_found}
     end
   end
 
-  defp uuid(_), do: {:error, :not_found}
+  def uuid(_), do: {:error, :not_found}
 end

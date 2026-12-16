@@ -114,23 +114,22 @@
               <code class="break-all">{data.build.build_output_path}</code>
             </:item>
           </.list>
-          <h2 class="mt-10 font-semibold">Named outputs</h2>
-          <.table
-            :if={data.build.outputs && map_size(data.build.outputs) > 0}
-            id="outputs"
-            rows={Enum.sort(data.build.outputs)}
-          >
-            <:col :let={{name, _}} label="Name">
-              <span class="[overflow-wrap:anywhere]">{name}</span>
-            </:col>
-            <:col :let={{_, path}} label="Store path"><code class="break-all">{path}</code></:col>
-          </.table>
-          <p
-            :if={is_nil(data.build.outputs) or map_size(data.build.outputs) == 0}
-            class="mt-2 text-sm text-content-muted"
-          >
-            No named outputs reported.
-          </p>
+          <%= case @preview do %>
+            <% {token, preview} -> %>
+              <.seed_preview
+                token={token}
+                preview={preview}
+                saving={@import_request != nil}
+                error={@import_error}
+              />
+            <% nil -> %>
+              <.outputs
+                build={data.build}
+                eligible={SeedImport.outputs(data.build)}
+                loading={@import_request != nil}
+                error={@import_error}
+              />
+          <% end %>
           <h2 class="mt-10 font-semibold">Build products</h2>
           <p :if={data.products == []} class="mt-2 text-sm text-content-muted">
             No products published.
