@@ -26,6 +26,42 @@ processes:
       success_threshold: 1
       failure_threshold: 20
 
+  circus-init:
+    command: |
+      set -eu
+      if [ "$(psql --dbname=postgres --tuples-only --no-align --command "SELECT 1 FROM pg_database WHERE datname = 'circus_dev'")" != 1 ]; then
+        createdb circus_dev
+      fi
+      circusctl migrate up "$CIRCUS_DATABASE__URL"
+    depends_on:
+      postgres:
+        condition: process_healthy
+
+  circus-server:
+    command: circus-server
+    depends_on:
+      circus-init:
+        condition: process_completed_successfully
+    readiness_probe:
+      http_get:
+        host: 127.0.0.1
+        port: 19473
+        path: /health
+      period_seconds: 2
+      failure_threshold: 20
+
+  circus-evaluator:
+    command: circus-evaluator
+    depends_on:
+      circus-init:
+        condition: process_completed_successfully
+
+  circus-queue-runner:
+    command: circus-queue-runner
+    depends_on:
+      circus-init:
+        condition: process_completed_successfully
+
   sower:
     command: just start-server
     disabled: true

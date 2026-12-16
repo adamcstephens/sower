@@ -3,6 +3,7 @@
     nixpkgs.url = "https://channels.nixos.org/nixos-unstable/nixexprs.tar.zst";
     flake-parts.url = "github:hercules-ci/flake-parts";
     crane.url = "github:ipetkov/crane";
+    circus.url = "github:manic-systems/circus";
   };
 
   outputs =
@@ -23,6 +24,7 @@
 
         perSystem =
           {
+            inputs',
             lib,
             pkgs,
             self',
@@ -70,6 +72,11 @@
                   pkgs.attic-client
                   pkgs.niks3
                   pkgs.nushell
+
+                  inputs'.circus.packages.circus-cli
+                  inputs'.circus.packages.circus-server
+                  inputs'.circus.packages.circus-evaluator
+                  inputs'.circus.packages.circus-queue-runner
 
                   # dev tools
                   pkgs.entr

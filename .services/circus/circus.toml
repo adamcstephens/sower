@@ -1,0 +1,35 @@
+[server]
+host = "127.0.0.1"
+port = 19473
+allowed_url_schemes = ["file", "https"]
+
+[evaluator]
+poll_interval = 5
+
+[queue_runner]
+poll_interval = 2
+
+[logs]
+log_dir = ".services/circus/data/logs"
+
+[gc]
+enabled = false
+gc_roots_dir = ".services/circus/data/roots"
+
+[cache]
+enabled = true
+cache_url = "http://127.0.0.1:19473/nix-cache"
+
+[signing]
+enabled = true
+key_file = ".dev-circus-signing-key"
+
+[[declarative.api_keys]]
+name = "dev-admin"
+role = "admin"
+key_file = ".dev-circus-admin"
+
+[[declarative.api_keys]]
+name = "dev-sower"
+role = "read-only"
+key_file = ".dev-circus-reader"
