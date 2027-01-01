@@ -67,7 +67,10 @@ defmodule SowerWeb.Settings.AccessTokenLiveTest do
              |> form("#access_token-form", access_token: @update_attrs)
              |> render_submit()
 
-      assert_patch(index_live)
+      assert_patch(index_live, ~p"/settings/access-tokens")
+
+      html = render(index_live)
+      assert html =~ "Copy this token now! It will not be stored nor shown again."
     end
 
     test "deletes access_token in listing", %{conn: conn, access_token: access_token} do
