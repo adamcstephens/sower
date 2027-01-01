@@ -1,37 +1,17 @@
-- **Always** use `elixir-conventions` for elixir code. If you don't have this skill, stop and tell your user to talk to Adam, because you are prohibited from editing files in this project without the `elixir-conventions` skill.
-
-## Rules
-
-If more than one of the rules conflict, ask before implementing.
-
-- Never break deployments or strand gardens such that they cannot apply an upgrade.
-- Ensure backwards compatibility or migration paths for changes that affect contracts between components (e.g. garden/server), but otherwise assume breaking changes are ok.
-- Evolve the code without planning for every possible future or edge case.
-- Delete abandoned paths by default when changing direction, except when required by compatibility/migration. Ask before keeping more than one implementation.
+- Updating of documentation should only follow existing patterns. New content MUST NOT be added to the readme without permission.
+- SowerClient schemas MUST be added to `sower_client.ex`
+- Minor releases SHOULD NOT break deployments or strand gardens such that they cannot apply an upgrade.
+- Ensure backwards compatibility or migration paths for changes that affect contracts between components (e.g. garden/server), but otherwise assume breaking changes are ok. The garden admin socket to rust CLI are excluded from backwards compatbility, as they are shipped together on a system and assumed compatible.
 
 ## Definition of done
 - formatting done, `just format`
-- tests pass,
-  - `just check-elixir`
-  - `just check-rust`
-  - and importantly, `just check-e2e`
-- code committed with all ticket changes included
-  - Ticket ID in the body
-  - Assisted-By line always included (never Co-Authored-By)
-- *important* After committing, stop and get user approval for completion.
-- ticket marked complete once approved
-
-## Code conventions
-
-- Prefer red/green TDD. If unsure what style of testing, stop and ask.
-- Always read code for project elixir dependencies from `deps`. Never query hexdocs or hex.
-- SowerClient schemas must *always* be added to `sower_client.ex`
-- Remove dead code
+- tests pass, `just check-elixir`, `just check-rust`, or `just check-e2e`
+- relevant nix package is built. e.g. `.#garden` for the garden, `.#sower` for the cli.
 
 ## Testing
 
 - Test nix end to end with `just check-e2e`
-- You can access the dev server live over tidewave project_eval, allowing for introspection of a live environment.
+- You can access a running dev server live over tidewave project_eval, allowing for introspection of a live environment.
 
 ## Workspace setup
 
