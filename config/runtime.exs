@@ -5,6 +5,10 @@ if config_env() in [:dev, :test] do
 end
 
 if config_env() == :dev do
+  config :live_debugger,
+    ip: {127, 0, 0, 1},
+    port: String.to_integer(System.get_env("SOWER_DEV_DEBUGGER_PORT", "4007"))
+
   if Code.ensure_loaded?(Garden.Config) and Code.ensure_loaded?(Garden.Scheduler) do
     Code.ensure_loaded!(Garden.VM.Network)
     Code.ensure_loaded!(Garden.ActivatorClient)
@@ -14,7 +18,7 @@ if config_env() == :dev do
     garden =
       Garden.Config.load(%{
         access_token_file: Path.expand("../.dev-api-token", __DIR__),
-        endpoint: "http://localhost:7150",
+        endpoint: System.get_env("SOWER_DEV_URL", "http://127.0.0.1:7150"),
         state_directory: Path.expand("../_build", __DIR__)
       })
 

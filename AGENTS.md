@@ -11,8 +11,24 @@
 ## Testing
 
 - Test nix end to end with `just check-e2e`
-- You can access a running dev server live over tidewave project_eval, allowing for introspection of a live environment.
+- For Tidewave `project_eval`, point your MCP client at `$(nix develop --command just dev-url)/tidewave/mcp`.
 
 ## Workspace setup
 
-After creating a workspace, run: `mix deps.get && mix compile`
+Run `nix develop --command just start-background`, then `nix develop --command just dev-seed`.
+The first command prints the login URL; `nix develop --command just dev-url` prints the base URL.
+
+Inside `nix develop`:
+
+```sh
+agent-browser open "$(just dev-url)/dev/login"
+agent-browser find role button click --name 'Sign in as dev@localhost'
+agent-browser wait --fn 'location.pathname === "/"'
+agent-browser open "$(just dev-url)/gardens"
+agent-browser screenshot /tmp/sower-gardens.png
+```
+
+Demo detail paths: `/gardens/grdn_demo_harbor-edge`, `/seeds/seed_demo_edge-gateway`, `/deployments/dply_demo_harbor-edge`.
+
+In an isolated container without a Chromium sandbox, set `AGENT_BROWSER_ARGS=--no-sandbox` for the browser commands.
+Stop with `agent-browser close` and `process-compose down` in the same shell.

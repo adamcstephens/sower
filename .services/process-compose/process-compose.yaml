@@ -1,25 +1,20 @@
 version: "0.5"
 
 processes:
-  epmd:
-    command: epmd -port 4369
-
   postgres-init:
     command: |
       if [ ! -d "$PGDATA" ]; then
         initdb --username=postgres --auth=trust
       fi
-    # availability:
-    #   exit_on_end: true
 
   postgres:
-    command: postgres -k "$PGDATA"
+    command: postgres --listen_addresses='' --unix_socket_directories="$PGHOST" --port="$PGPORT"
     depends_on:
       postgres-init:
         condition: process_completed_successfully
     readiness_probe:
       exec:
-        command: pg_isready -h localhost
+        command: pg_isready --dbname=postgres
       initial_delay_seconds: 2
       period_seconds: 2
       timeout_seconds: 5

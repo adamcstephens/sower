@@ -38,6 +38,26 @@
             );
 
             craneLib = inputs.crane.mkLib pkgs;
+
+            chromiumFonts = pkgs.writeText "sower-dev-fonts.conf" ''
+              <?xml version="1.0"?>
+              <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+              <fontconfig>
+                <dir>${pkgs.dejavu_fonts.minimal}/share/fonts</dir>
+                <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+                <cachedir prefix="xdg">fontconfig</cachedir>
+              </fontconfig>
+            '';
+
+            devChromium = pkgs.writeTextFile {
+              name = "sower-dev-chromium";
+              executable = true;
+              text = ''
+                #!/usr/bin/env bash
+                export FONTCONFIG_FILE=${chromiumFonts}
+                exec ${lib.getExe pkgs.chromium} "$@"
+              '';
+            };
           in
           {
             _module.args = {
@@ -72,6 +92,7 @@
                   pkgs.nushell
 
                   # dev tools
+                  pkgs.agent-browser
                   pkgs.entr
                   pkgs.just
                   pkgs.npins
@@ -83,6 +104,7 @@
                 ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                   # elixir
                   pkgs.inotify-tools
+                  pkgs.chromium
                   pkgs.cloud-hypervisor
                   pkgs.e2fsprogs
                 ];
@@ -91,7 +113,18 @@
                   # prevent mix from trying to download binaries
                   TAILWIND_PATH = lib.getExe pkgs.tailwindcss_3;
                   ESBUILD_PATH = lib.getExe pkgs.esbuild;
+                  TZDIR = "${pkgs.tzdata}/share/zoneinfo";
+                }
+                // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+                  AGENT_BROWSER_EXECUTABLE_PATH = devChromium;
                 };
+
+                shellHook = ''
+                  if sower_root=$(git rev-parse --show-toplevel 2>/dev/null) && [[ -f "$sower_root/.services/dev-env.sh" ]]; then
+                    source "$sower_root/.services/dev-env.sh" "$sower_root" || exit 1
+                  fi
+                  unset sower_root
+                '';
               };
             };
           };
