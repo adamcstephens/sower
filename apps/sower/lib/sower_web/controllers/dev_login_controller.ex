@@ -2,15 +2,10 @@ if Mix.env() in [:dev, :test] do
   defmodule SowerWeb.DevLoginController do
     use SowerWeb, :controller
 
-    alias Sower.Accounts
-    alias Sower.Accounts.User
+    alias Sower.Accounts.{DevUser, User}
     alias Sower.Repo
 
     require Logger
-
-    @dev_oidc_id "00000000-0000-4000-8000-000000000000"
-    @dev_email "dev@localhost"
-    @dev_name "Dev User"
 
     def login(conn, %{"token" => token}) do
       if valid_token?(token) do
@@ -24,7 +19,7 @@ if Mix.env() in [:dev, :test] do
       render(conn, :index,
         users: Repo.all(User, skip_org_id: true),
         token: System.get_env("SOWER_DEV_LOGIN_TOKEN"),
-        dev_email: @dev_email
+        dev_email: DevUser.email()
       )
     end
 
@@ -45,11 +40,7 @@ if Mix.env() in [:dev, :test] do
     end
 
     defp log_in_dev_user(conn) do
-      {:ok, user} =
-        Accounts.find_or_create_user(@dev_oidc_id, %Ueberauth.Auth.Info{
-          name: @dev_name,
-          email: @dev_email
-        })
+      {:ok, user} = DevUser.find_or_create()
 
       SowerWeb.UserAuth.log_in_user(conn, user)
     end

@@ -49,6 +49,9 @@ dev-add-user email:
 dev-client:
     nix build --out-link .dev-client .#sower
 
+dev-seed:
+    MIX_ENV=dev mix sower.dev_seed
+
 dev-seed-from-local:
     cargo run --quiet -- seed --name $(hostname -s) --type nixos submit --path $(readlink -f /run/current-system) --tag source=dev --tag test=anotherval
     cargo run --quiet -- seed --name $(hostname -s) --type home-manager submit --path $(readlink -f $HOME/.local/state/nix/profiles/home-manager) --tag source=dev
