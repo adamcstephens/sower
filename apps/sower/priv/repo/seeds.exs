@@ -17,4 +17,3 @@
 #
 # user |> Org.access_token()
 #
-# user |> Org.fake_seeds()

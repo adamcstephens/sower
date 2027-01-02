@@ -67,27 +67,4 @@ defmodule Sower.Repo.Seeds.Org do
 
     access_token
   end
-
-  def fake_seeds(%Sower.Accounts.User{} = user) do
-    Sower.Repo.put_org_id(user.org_id)
-
-    Enum.to_list(1..5)
-    |> Enum.map(fn t ->
-      name = ~s"test#{t}"
-
-      case Sower.Orchestration.Seed.get(name, "nixos") do
-        nil ->
-          Sower.Orchestration.Seed.create(%{
-            name: name,
-            seed_type: "nixos",
-            org_id: user.org_id,
-            artifact:
-              ~s"/nix/store/#{Cuid2Ex.create(length: 32) |> String.downcase()}-nixos-system-#{name}-24.11.20240703.9f4128e"
-          })
-
-        seed ->
-          {:ok, seed}
-      end
-    end)
-  end
 end

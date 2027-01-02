@@ -1,16 +1,15 @@
 default:
     just -l
 
-# Prepare local configs, dependencies, database, assets, and the development client.
-bootstrap: dev-services dev-client
-    [ -f dev-client.json ] || cp ./dev-client-example.json ./dev-client.json
-    [ -f dev-server.json ] || cp ./dev-server-example.json ./dev-server.json
+# Prepare local configs, dependencies, database, and assets.
+bootstrap: dev-services
+    [ -e dev-client.json ] || sed "s|http://127\.0\.0\.1:7150|$SOWER_DEV_URL|" dev-client-example.json > dev-client.json
+    [ -e dev-server.json ] || sed --expression "s|http://127\.0\.0\.1:7150|$SOWER_DEV_URL|" --expression "s|\"listen_port\": 7150|\"listen_port\": $SOWER_DEV_PORT|" --expression "s|/tmp/sower-dev/|$PGHOST/|" dev-server-example.json > dev-server.json
     mix deps.get
-    mix deps.compile
+    mix compile
     mix ecto.create
     mix ecto.migrate
     mix assets.build
-    -just doctor
 
 check: check-elixir check-rust
 
@@ -49,12 +48,20 @@ dev-add-user email:
 dev-client:
     nix build --out-link .dev-client .#sower
 
+dev-seed:
+    MIX_ENV=dev mix sower.dev_seed
+
 dev-seed-from-local:
     cargo run --quiet -- seed --name $(hostname -s) --type nixos submit --path $(readlink -f /run/current-system) --tag source=dev --tag test=anotherval
     cargo run --quiet -- seed --name $(hostname -s) --type home-manager submit --path $(readlink -f $HOME/.local/state/nix/profiles/home-manager) --tag source=dev
 
 dev-services:
-    process-compose list || process-compose up --detached
+    : "${PC_SOCKET_PATH:?run inside nix develop}"
+    process-compose list > /dev/null 2>&1 || process-compose up --detached
+    timeout 30 bash -c 'until pg_isready --quiet --dbname=postgres; do sleep 1; done' || { echo 'Postgres did not become ready; inspect process-compose process logs postgres-init,postgres' >&2; exit 1; }
+
+dev-url:
+    @echo "${SOWER_DEV_URL:?run inside nix develop}"
 
 doctor:
     #!/usr/bin/env bash
@@ -81,35 +88,33 @@ doctor:
 
     echo "secrets:"
     for secret in .dev-cookie .dev-secret-key-base .dev-login-token .dev-cloak-ecto .dev-s3-key-id .dev-s3-secret-key .dev-api-token; do
-      check_path "$secret" "direnv reload"
+      if [ -s "$secret" ]; then
+        report ok "$secret"
+      else
+        report missing "$secret" "enter nix develop again"
+      fi
     done
-
-    echo "client:"
-    check_path .dev-client "just dev-client"
 
     echo "dependencies:"
     check_path deps "mix deps.get"
-    check_path _build "mix deps.compile"
+    check_path _build "mix compile"
+    if [ -x .dev-client/bin/sower ]; then
+      report ok "development CLI (.dev-client)"
+    else
+      echo "  optional development CLI (.dev-client) -- just dev-client"
+    fi
 
     echo "services:"
-    if pg_isready --quiet; then
+    if pg_isready --quiet --dbname=postgres; then
       report ok postgres
     else
       report missing postgres "just dev-services"
     fi
 
-    database="${PGDATABASE:-sower_dev}"
-    if psql --dbname=postgres --list --quiet --tuples-only 2>/dev/null | cut -d'|' -f1 | grep -qw "$database"; then
-      report ok "database $database"
-
-      users=$(psql --dbname="$database" --quiet --tuples-only --no-align --command 'select count(*) from users' 2>/dev/null)
-      if [ "${users:-0}" -gt 0 ]; then
-        report ok "seeded users"
-      else
-        report missing "seeded users" "sign in at /dev/login, then just dev-add-user <email>"
-      fi
+    if [ "$(psql --quiet --tuples-only --no-align --command 'select exists (select from seeds)' 2>/dev/null)" = t ]; then
+      report ok "seeds"
     else
-      report missing "database $database" "mix ecto.setup"
+      report missing "seeds" "just start-background, then just dev-seed"
     fi
 
     exit $status
@@ -168,6 +173,8 @@ start: bootstrap start-server
 start-background: bootstrap
     process-compose project update
     process-compose process start sower
+    timeout 60 bash -c 'until process-compose process get sower --output json | grep --quiet '\''"is_ready": "Ready"'\''; do sleep 1; done' || { echo 'Sower did not become ready; inspect process-compose process logs sower' >&2; exit 1; }
+    @echo "Sower: $SOWER_DEV_URL/dev/login"
 
 # Stop detached Phoenix without stopping Postgres.
 stop-server:

@@ -222,9 +222,6 @@ defmodule Sower.Config do
           json_config
       end
 
-    Logger.debug("Final configuration:")
-    Logger.debug(json_config)
-
     json_config |> Enum.map(fn {k, v} -> put_config(k, v) end)
 
     config :fields,

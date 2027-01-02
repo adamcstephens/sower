@@ -1,14 +1,14 @@
 {
-  "public_url": "http://localhost:7150",
+  "public_url": "http://127.0.0.1:7150",
   "database": {
     "username": "postgres",
-    "hostname": "localhost",
+    "socket": "/tmp/sower-dev/.s.PGSQL.5432",
     "database": "sower_dev",
     "port": 5432,
     "encryption_key_file": ".dev-cloak-ecto"
   },
   "listen_port": 7150,
-  "listen_address": "::",
+  "listen_address": "127.0.0.1",
   "clients": {
     "x86_64-linux": {
       "path": ".dev-client"

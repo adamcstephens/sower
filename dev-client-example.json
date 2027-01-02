@@ -1,6 +1,6 @@
 {
   "access_token_file": "./.dev-api-token",
-  "endpoint": "http://localhost:7150",
+  "endpoint": "http://127.0.0.1:7150",
   "state_directory": "./_build/garden1",
   "subscriptions": {
     "deck-nixos": {
