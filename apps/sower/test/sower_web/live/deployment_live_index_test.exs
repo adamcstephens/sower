@@ -4,6 +4,8 @@ defmodule SowerWeb.DeploymentLive.IndexTest do
   import Phoenix.LiveViewTest
   import Sower.OrchestrationFixtures
 
+  alias Sower.Orchestration.DeploymentEvent
+
   setup [:register_and_log_in_user]
 
   test "shows retry button only for terminal deployments", %{conn: conn, user: user} do
@@ -30,6 +32,30 @@ defmodule SowerWeb.DeploymentLive.IndexTest do
 
     assert has_element?(index_live, "button[phx-value-sid='#{retryable.sid}']", "Retry")
     refute has_element?(index_live, "button[phx-value-sid='#{not_retryable.sid}']", "Retry")
+  end
+
+  test "labels how each deployment was triggered", %{conn: conn, user: user} do
+    Sower.Repo.put_org_id(user.org_id)
+    garden = garden_fixture()
+
+    expected =
+      for {reason, label} <- [
+            user_triggered: "user",
+            user_retry: "retry",
+            poll_on_connect: "connect",
+            direct_triggered: "direct",
+            direct_override: "direct"
+          ] do
+        deployment = deployment_fixture(%{garden_id: garden.id})
+        {:ok, _} = DeploymentEvent.record_event(deployment, :created, reason, user.sid)
+        {deployment.sid, label}
+      end
+
+    {:ok, index_live, _html} = live(conn, ~p"/deployments")
+
+    for {sid, label} <- expected do
+      assert has_element?(index_live, "#deployments tr", ~r/#{sid}.*\s#{label}\s/s)
+    end
   end
 
   test "creates retry deployment from index retry button", %{conn: conn, user: user} do

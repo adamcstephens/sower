@@ -114,7 +114,7 @@
       >
         <:col :let={seed} label="Artifact">
           <span
-            class="font-mono text-xs truncate inline-block max-w-[250px] sm:max-w-lg align-middle"
+            class="font-mono text-xs line-clamp-1 break-all max-w-[250px] sm:max-w-lg"
             title={seed.artifact}
           >
             {seed.artifact}
@@ -137,11 +137,15 @@
             class="inline-flex items-center gap-1.5 align-middle hover:text-accent-link"
           >
             <.result result={seed.latest_deployment_result} />
-            <span class="text-xs">{seed.latest_deployment_sid}</span>
+            <span class="text-xs line-clamp-1 break-all" title={seed.latest_deployment_sid}>
+              {seed.latest_deployment_sid}
+            </span>
           </.link>
         </:col>
         <:col :let={seed} label="Updated" field={:updated_at} hide_on={:md}>
-          <.local_datetime datetime={seed.updated_at} user_timezone={@user_timezone} />
+          <span class="xl:whitespace-nowrap">
+            <.local_datetime datetime={seed.updated_at} user_timezone={@user_timezone} />
+          </span>
         </:col>
         <:action :let={seed}>
           <.button
