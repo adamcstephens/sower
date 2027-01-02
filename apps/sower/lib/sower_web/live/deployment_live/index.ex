@@ -130,7 +130,9 @@ defmodule SowerWeb.DeploymentLive.Index do
       :user_triggered -> "user"
       :schedule_triggered -> "schedule"
       :realtime_triggered -> "realtime"
-      :retry -> "retry"
+      reason when reason in [:retry, :user_retry] -> "retry"
+      :poll_on_connect -> "connect"
+      reason when reason in [:direct_triggered, :direct_override] -> "direct"
       _ -> "-"
     end
   end

@@ -415,7 +415,7 @@ defmodule SowerWeb.SowerComponents do
         </span>
       <% :completed -> %>
         <span class={[
-          "inline-flex items-center gap-1.5 text-sm",
+          "inline-flex items-center gap-1.5 align-middle text-sm",
           result_text_class(@result)
         ]}>
           <.result result={@result} />
