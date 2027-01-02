@@ -94,6 +94,7 @@
                   # dev tools
                   pkgs.agent-browser
                   pkgs.entr
+                  pkgs.getent
                   pkgs.just
                   pkgs.npins
                   pkgs.nvfetcher

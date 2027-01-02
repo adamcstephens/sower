@@ -5,6 +5,7 @@
   e2fsprogs,
   getent,
   lib,
+  makeWrapper,
   nix,
   version,
   tzdata,
@@ -34,6 +35,7 @@ beamPackages.mixRelease {
 
   # https://github.com/NixOS/nixpkgs/pull/558236
   buildInputs = [ bashNonInteractive ];
+  nativeBuildInputs = [ makeWrapper ];
 
   postPatch = ''
     substituteInPlace \
@@ -50,6 +52,7 @@ beamPackages.mixRelease {
 
   postInstall = ''
     mv $out/bin/garden $out/bin/sower-garden
+    wrapProgram $out/bin/sower-garden --suffix PATH : ${lib.makeBinPath [ getent ]}
   ''
   + lib.optionalString (stockImage != null) ''
     mkdir --parents "$out/share/sower"
